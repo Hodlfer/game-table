@@ -113,6 +113,7 @@ window.Net = (() => {
         let m; try { m = JSON.parse(e.data); } catch { return; }
         if (m.type === 'OPEN') { this.wait = 1000; this.up = true; this.held?.splice(0).forEach((s) => ws.send(s)); this.onstate?.('up'); }
         else if (m.type === 'ID-TAKEN') this.onstate?.('taken');
+        else if (m.src === this.id) this.heard = true;
         else if (m.src || m.type === 'EXPIRE') this.onmail?.(m);
       };
       ws.onclose = (e) => {
@@ -127,10 +128,23 @@ window.Net = (() => {
       clearInterval(this.beat);
       this.beat = setInterval(() => ws.readyState === 1 && ws.send('{"type":"HEARTBEAT"}'), 5000);
     }
+    // A phone that slept or changed network can hold a line that looks open but is dead, and nobody is told.
+    // A note to oneself has to come back, or the line is replaced.
+    check() {
+      const ws = this.ws;
+      if (this.dead || !this.up || this.checking) return;
+      this.heard = false; this.checking = true;
+      this.post('CANDIDATE', this.id, { candidate: { candidate: '', sdpMid: '0', sdpMLineIndex: 0 }, type: 'data', connectionId: 'dc_check' });
+      setTimeout(() => {
+        this.checking = false;
+        if (this.dead || this.heard || this.ws !== ws || !this.up) return;
+        this.up = false; this.onstate?.('down'); this.connect(); try { ws.close(); } catch {}
+      }, 4000);
+    }
     // A message written while the line is down goes out when it is back.
     post(type, dst, payload) { const s = JSON.stringify({ type, dst, payload }); this.up ? this.ws.send(s) : this.held = [...(this.held || []), s].slice(-8); }
-    wake() { if (!this.dead && this.ws?.readyState > 1) { clearTimeout(this.retry); this.wait = 1000; this.connect(); } }
-    close() { this.dead = true; clearTimeout(this.retry); clearInterval(this.beat); try { this.ws?.close(); } catch {} }
+    wake() { if (!this.dead && this.ws?.readyState > 1) { clearTimeout(this.retry); this.wait = 1000; this.connect(); } else this.check(); }
+    close() { this.dead = true; clearInterval(this.checks); clearTimeout(this.retry); clearInterval(this.beat); try { this.ws?.close(); } catch {} }
   }
   const roomId = (code) => `tablebox-${code}`;
 
@@ -138,24 +152,25 @@ window.Net = (() => {
     const box = new Mailbox(roomId(code), token);
     box.onstate = onstate;
     const pending = new Map();
+    box.checks = setInterval(() => box.check(), 10000);
     box.onmail = async (m) => {
       const offer = m.type === 'OFFER' && sdpIn(m);
       if (!offer) return;
-      // The same request again means our answer got lost, so the earlier attempt is void.
+      // The same request again means our answer got lost, so it is sent again.
       const id = m.payload.connectionId, old = pending.get(id);
-      if (old && !old.opened) { old.log.drop(); old.close(); }
+      if (old) { if (old.answer) box.post('ANSWER', m.src, old.answer); return; }
+      const mine = {}; pending.set(id, mine);
       const told = m.payload.metadata;
       if (told?.report) Log.receive(told.from, told.report);
       const log = Log.start('host', 'code', code);
       log.note('request received');
       try {
         const { link, sdp } = await makeAnswer(offer, true, log);
-        pending.set(id, link);
         onlink(link);
         log.note(box.up ? 'answer sent' : 'answer waiting, join service down');
-        box.post('ANSWER', m.src, parcel('answer', sdp, id));
+        box.post('ANSWER', m.src, mine.answer = parcel('answer', sdp, id));
         setTimeout(() => { pending.delete(id); if (!link.opened) link.close(); }, 20000);
-      } catch (e) { log.note(`bad request: ${e.message}`); log.end('failed'); console.warn('Bad offer', e); }
+      } catch (e) { pending.delete(id); log.note(`bad request: ${e.message}`); log.end('failed'); console.warn('Bad offer', e); }
     };
     return box;
   }
@@ -165,11 +180,11 @@ window.Net = (() => {
     return new Promise((res, rej) => {
       const box = new Mailbox(`tablebox-g-${rand(16)}`, rand(12)), log = Log.start('guest', 'code', code);
       const id = `dc_${rand(12)}`;
-      let link, offer, sends = 0, asked = false, answered = false, done = false;
-      const ask = () => { if (!box.up) return; sends++; box.post('OFFER', roomId(code), parcel('offer', offer, id, about)); log.note('request sent'); };
+      let link, offer, retry, sends = 0, asked = false, answered = false, done = false;
+      const ask = () => { if (!box.up) return; sends++; clearTimeout(retry); retry = setTimeout(() => { if (!done && !answered && sends < 4) ask(); }, 6000); box.post('OFFER', roomId(code), parcel('offer', offer, id, about)); log.note('request sent'); };
       const stop = (result) => {
         if (done) return;
-        done = true; clearTimeout(t);
+        done = true; clearTimeout(t); clearTimeout(retry);
         if (result) {
           log.end(result); link?.close();
           const e = Log.explain(log);
@@ -184,7 +199,7 @@ window.Net = (() => {
         if (s !== 'up') return;
         log.note('join service ready');
         // Dropped before the answer came: ask once more on the new line.
-        if (offer && !answered && sends < 2) ask();
+        if (offer && !answered) ask();
         if (link || asked) return;
         asked = true;
         const o = await makeOffer(true, log);

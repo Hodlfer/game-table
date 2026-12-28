@@ -87,7 +87,8 @@
       !PREVIEW && h('div', { class: 'row' }, h('button', { class: mine.length ? '' : 'go', onclick: () => joinScreen() }, 'Join a game'), mine.length ? add() : null),
       mine.length ? h('div', { class: 'shelf' }, mine.map((p) => box(p, saves.find((s) => s.game === p.meta.id)))) :
         h('div', { class: 'empty' }, h('h2', {}, 'No games on this phone yet'), h('p', {}, 'Download a .bgame pack from your collection, then add it here. It stays on this phone.'), add()),
-      !PREVIEW && h('button', { class: 'text', onclick: reportScreen }, 'Phones not connecting? Open the report')));
+      !PREVIEW && h('button', { class: 'text', onclick: reportScreen }, 'Phones not connecting? Open the report'),
+      !PREVIEW && h('p', { class: 'off', style: 'text-align:center' }, `Version ${Log.version}`)));
   }
   function box(p, save) {
     const lid = h('div', { class: 'lid' }, p.cover ? h('img', { src: URL.createObjectURL(p.cover), alt: '' }) : p.meta.title);
@@ -500,6 +501,11 @@
     Pack.parse(new Blob([bytes])).then((p) => Store.put('packs', p.meta.id, { meta: p.meta, blob: p.blob, cover: p.files[p.meta.cover] || null }).catch(() => {})).then(route);
   } else {
     route();
-    if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
+    if ('serviceWorker' in navigator && isSecureContext) {
+      // A new version takes over at once, unless someone is in a game.
+      const had = navigator.serviceWorker.controller;
+      navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !host && !guest && !document.querySelector('dialog,form')) location.reload(); });
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
   }
 })();
