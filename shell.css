@@ -37,6 +37,8 @@ label{display:grid;gap:6px;font-weight:700}
 video{width:100%;max-height:50vh;border-radius:14px;background:#000;object-fit:cover}
 progress{width:100%;height:14px;accent-color:var(--hot)}
 textarea{width:100%;font:14px/1.3 ui-monospace,monospace;border-radius:12px;padding:10px;border:2px solid var(--ink);background:var(--panel);color:inherit}
+.report{margin:0;max-height:40vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.45 ui-monospace,monospace;border-radius:12px;padding:12px;border:2px solid var(--line)}
+#trouble{display:grid;gap:12px}#trouble:empty{display:none}
 .table{position:fixed;inset:0;display:flex;flex-direction:column;background:var(--ink)}
 .bar{display:flex;align-items:center;gap:10px;padding:6px 8px 6px 16px;background:#2a1a3a;color:#fff3d6;min-height:52px}
 .bar b{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

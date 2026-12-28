@@ -23,7 +23,7 @@ window.Net = (() => {
     }
     attach(dc) {
       this.dc = dc; dc.binaryType = 'arraybuffer'; dc.bufferedAmountLowThreshold = 256 * 1024;
-      const up = () => { if (!this.opened) { this.opened = true; this.seen = Date.now(); this.onopen?.(); } };
+      const up = () => { if (!this.opened) { this.opened = true; this.seen = Date.now(); this.log?.end('connected'); this.onopen?.(); } };
       dc.onopen = up; dc.onclose = () => this.close();
       dc.onmessage = (e) => {
         this.seen = Date.now();
@@ -66,6 +66,7 @@ window.Net = (() => {
       if (this.closed) return;
       this.closed = true; clearInterval(this.timer);
       try { this.pc.close(); } catch {}
+      this.log?.end('failed');
       this.onclose?.();
     }
   }
@@ -77,15 +78,17 @@ window.Net = (() => {
   });
   const newPc = (online) => new RTCPeerConnection({ iceServers: online ? cfg.iceServers : [] });
 
-  async function makeOffer(online) {
+  async function makeOffer(online, log) {
     const pc = newPc(online), link = new Link(pc);
+    link.log = log; log.watch(pc);
     link.attach(pc.createDataChannel('table'));
     await pc.setLocalDescription(await pc.createOffer());
     await gathered(pc);
     return { link, sdp: pc.localDescription.sdp };
   }
-  async function makeAnswer(sdp, online) {
+  async function makeAnswer(sdp, online, log) {
     const pc = newPc(online), link = new Link(pc);
+    link.log = log; log.watch(pc);
     pc.ondatachannel = (e) => link.attach(e.channel);
     await pc.setRemoteDescription({ type: 'offer', sdp });
     await pc.setLocalDescription(await pc.createAnswer());
@@ -107,8 +110,9 @@ window.Net = (() => {
         else if (m.type === 'ID-TAKEN') this.onstate?.('taken');
         else if (m.src || m.type === 'EXPIRE') this.onmail?.(m);
       };
-      ws.onclose = () => {
+      ws.onclose = (e) => {
         if (this.ws !== ws) return;
+        this.why = e.code;
         this.up = false; clearInterval(this.beat);
         if (this.dead) return;
         this.onstate?.('down');
@@ -128,36 +132,56 @@ window.Net = (() => {
     const box = new Mailbox(roomId(code), token);
     box.onstate = onstate;
     box.onmail = async (m) => {
+      if (m.type === 'CANDIDATE' && m.payload?.report) return Log.receive(m.payload.from, m.payload.report);
       if (m.type !== 'OFFER' || typeof m.payload?.sdp !== 'string') return;
+      const log = Log.start('host', 'code', code);
+      log.note('request received');
       try {
-        const { link, sdp } = await makeAnswer(m.payload.sdp, true);
+        const { link, sdp } = await makeAnswer(m.payload.sdp, true, log);
         onlink(link);
+        log.note(box.up ? 'answer sent' : 'answer not sent, join service down');
         box.post('ANSWER', m.src, { sdp });
         setTimeout(() => link.opened || link.close(), 20000);
-      } catch (e) { console.warn('Bad offer', e); }
+      } catch (e) { log.note(`bad request: ${e.message}`); log.end('failed'); console.warn('Bad offer', e); }
     };
     return box;
   }
 
-  function joinRoom(code) {
+  // `about` gives the phone's report, which goes to the host when a first try fails.
+  function joinRoom(code, about) {
     return new Promise((res, rej) => {
-      const box = new Mailbox(`tablebox-g-${rand(16)}`, rand(12));
-      let link;
-      const stop = (err) => { clearTimeout(t); box.close(); if (err) { link?.close(); rej(new Error(err)); } };
-      const t = setTimeout(() => stop(box.up
-        ? 'The host did not answer. Check that both phones are on the same wifi and the host still has the game open.'
-        : 'No internet connection for the join code. Ask the host to use "Join without internet".'), 15000);
+      const box = new Mailbox(`tablebox-g-${rand(16)}`, rand(12)), log = Log.start('guest', 'code', code);
+      let link, answered = false, done = false;
+      const stop = (result) => {
+        if (done) return;
+        done = true; clearTimeout(t);
+        if (result) {
+          log.end(result); link?.close();
+          const e = Log.explain(log);
+          if (about && box.up && result !== 'no-room') box.post('CANDIDATE', roomId(code), { from: about.id, report: Log.own(about.name, 1) });
+          rej(Object.assign(new Error(e.what), { fix: e.fix }));
+        }
+        box.close();
+      };
+      const t = setTimeout(() => stop(answered ? 'failed' : link ? 'no-answer' : 'no-service'), 20000);
       box.onstate = async (s) => {
+        if (done) return;
+        if (s === 'down') log.note(`join service down (${box.why ?? 'blocked'})`);
         if (s !== 'up' || link) return;
-        const o = await makeOffer(true);
+        log.note('join service ready');
+        const o = await makeOffer(true, log);
         link = o.link;
+        if (done) return link.close();
         link.onopen = () => { stop(); res(link); };
-        box.post('OFFER', roomId(code), { sdp: o.sdp });
+        link.onclose = () => stop('failed');
+        box.post('OFFER', roomId(code), { sdp: o.sdp }); log.note('request sent');
       };
       box.onmail = (m) => {
-        if (m.type === 'EXPIRE') stop('No game is open with that code. Check the code with the host.');
-        if (m.type === 'ANSWER' && link && !link.pc.remoteDescription && typeof m.payload?.sdp === 'string')
-          link.pc.setRemoteDescription({ type: 'answer', sdp: m.payload.sdp }).catch(() => stop('The phones could not agree on a connection. Try again.'));
+        if (m.type === 'EXPIRE') { if (!answered) stop('no-room'); }
+        else if (m.type === 'ANSWER' && link && !answered && typeof m.payload?.sdp === 'string') {
+          answered = true; log.note('host answered');
+          link.pc.setRemoteDescription({ type: 'answer', sdp: m.payload.sdp }).catch((e) => { log.note(`bad answer: ${e.message}`); stop('failed'); });
+        }
       };
     });
   }
@@ -169,6 +193,9 @@ window.Net = (() => {
     const pick = (re) => { const m = sdp.match(re); if (!m) throw new Error('This browser cannot connect without internet.'); return m[1]; };
     const cands = [...sdp.matchAll(/^a=candidate:\S+ 1 udp \d+ (\S+) (\d+) typ host/gim)].map((m) => `${m[1]}_${m[2]}`);
     if (!cands.length) throw new Error('This phone is not on a wifi network. Join the same wifi or hotspot first.');
+    // Only a few addresses fit in the code. Wifi and hotspot ones go first, or mobile data could push them out.
+    const wifi = (c) => /^(192\.168|10|172\.(1[6-9]|2\d|3[01]))\./.test(c) ? 0 : 1;
+    cands.sort((a, b) => wifi(a) - wifi(b));
     return [pick(/^a=ice-ufrag:(\S+)/m), pick(/^a=ice-pwd:(\S+)/m), b64(pick(/^a=fingerprint:sha-256 (\S+)/im)), cands.slice(0, 5).join(',')].join('~');
   }
   function grow(text, setup) {
@@ -182,12 +209,23 @@ window.Net = (() => {
       ''].join('\r\n');
   }
   async function offlineOffer() {
-    const { link, sdp } = await makeOffer(false);
-    return { link, code: shrink(sdp), accept: (ans) => link.pc.setRemoteDescription({ type: 'answer', sdp: grow(ans, 'active') }) };
+    const log = Log.start('host', 'QR');
+    try {
+      const { link, sdp } = await makeOffer(false, log);
+      return { link, code: shrink(sdp), cancel() { log.drop(); link.close(); }, async accept(ans) {
+        await link.pc.setRemoteDescription({ type: 'answer', sdp: grow(ans, 'active') });
+        log.note('reply scanned');
+        setTimeout(() => link.opened || link.close(), 25000);
+      } };
+    } catch (e) { log.note(e.message); log.end('failed'); throw e; }
   }
   async function offlineAnswer(code) {
-    const { link, sdp } = await makeAnswer(grow(code, 'actpass'), false);
-    return { link, code: shrink(sdp) };
+    const log = Log.start('guest', 'QR');
+    log.note('code scanned');
+    try {
+      const { link, sdp } = await makeAnswer(grow(code, 'actpass'), false, log);
+      return { link, code: shrink(sdp) };
+    } catch (e) { log.note(e.message); log.end('failed'); throw e; }
   }
 
   return { rand, hostRoom, joinRoom, offlineOffer, offlineAnswer };
