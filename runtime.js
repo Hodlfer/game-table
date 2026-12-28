@@ -137,8 +137,11 @@
       document.getElementById('kit-sheet')?.remove();
       const root = document.getElementById('root');
       const prev = shown; shown = m;
+      // A shared phone changing hands: nothing the last player had open may stay up.
+      if (prev && prev.seat !== m.seat) document.querySelectorAll('#kit-inspect, #kit-toast').forEach((x) => x.remove());
       const el = G.render({ ...m, prev: prev && prev.seat === m.seat ? prev.view : null, kit, act: (action) => post({ t: 'act', action }), mine: m.active.includes(m.seat) });
       root.replaceChildren(el);
+      if (m.id) requestAnimationFrame(() => requestAnimationFrame(() => post({ t: 'drawn', id: m.id })));
     },
     toast(m) { toast(m.text); if (shown) on.show(shown); },
   };

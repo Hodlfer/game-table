@@ -106,9 +106,10 @@
   }
   function tableScreen(frame, title) {
     const status = h('b', {}, title), pass = h('button', { class: 'go', hidden: true }, 'Pass the phone');
-    show(h('div', { class: 'table' }, h('div', { class: 'bar' }, status, pass, h('button', { onclick: menu }, 'Menu')), frame.el));
+    const stage = h('div', { class: 'stage' }, frame.el);
+    show(h('div', { class: 'table' }, h('div', { class: 'bar' }, status, pass, h('button', { onclick: menu }, 'Menu')), stage));
     awake(); guard();
-    return { status, pass };
+    return { status, pass, stage };
   }
   const turnText = (players, active, over, seat) => over ? over.text || 'Game over' : active.includes(seat) ? 'Your turn' : active.length === 1 ? `${players[active[0]].name}’s turn` : 'Waiting for the others';
 
@@ -200,7 +201,9 @@
     const mine = host;
     const names = players().map(({ name, color }) => ({ name, color }));
     session.set('hosting', host.pack.meta.id);
-    host.started = true; host.shown = host.seats.findIndex((s) => s.local);
+    host.started = true;
+    // A shared phone always opens covered: after a reload, nobody knows whose hands it is in.
+    host.last = host.seats.findIndex((s) => s.local); host.shown = shared() ? null : host.last;
     host.frame = await makeFrame(host.pack, (m) => host === mine && fromHostFrame(m));
     if (host !== mine) return;
     host.ui = tableScreen(host.frame, host.pack.meta.title);
@@ -214,25 +217,61 @@
       host.undoing = false;
       Object.assign(host, { state: m.state, views: m.views, active: m.active, over: m.over });
       persist(); push();
-    } else if (m.t === 'act') host.frame.send({ t: 'action', seat: host.shown, action: m.action });
+    } else if (m.t === 'drawn') { if (host.reveal && m.id === host.reveal) { host.reveal = 0; uncover(); } }
+    else if (m.t === 'act' && host.shown !== null) host.frame.send({ t: 'action', seat: host.shown, action: m.action });
     else if (m.t === 'refused') { const s = host.seats[m.seat]; s?.local ? host.frame.send({ t: 'toast', text: m.text }) : s?.link?.send({ t: 'refused', text: m.text }); }
   }
   function push() {
     if (!host?.views) return;
     const list = players();
     host.seats.forEach((s, i) => { if (s.link?.ready) s.link.sendBig({ t: 'play', view: host.views[i], players: list, seat: i, active: host.active, over: host.over }); });
-    const { status, pass } = host.ui, locals = host.seats.flatMap((s, i) => (s.local ? [i] : []));
-    host.frame.send({ t: 'show', view: host.views[host.shown], players: list, seat: host.shown, active: host.active, over: host.over });
-    const next = locals.length > 1 && !host.active.includes(host.shown) ? locals.find((i) => host.active.includes(i)) : undefined;
-    status.textContent = locals.length > 1 && host.active.includes(host.shown) ? `${list[host.shown].name}’s turn` : turnText(list, host.active, host.over, host.shown);
-    pass.hidden = next === undefined;
-    if (next !== undefined) {
-      pass.textContent = `Pass to ${list[next].name}`;
-      pass.onclick = () => {
-        const c = h('div', { class: 'cover' }, h('h1', {}, `Pass the phone to ${list[next].name}`), h('button', { class: 'go', onclick: () => { host.shown = next; push(); c.remove(); } }, `I’m ${list[next].name}`));
-        document.body.append(c);
-      };
-    }
+    const { status, pass } = host.ui, { shown, active, over } = host;
+    if (shared()) return pushShared(list);
+    host.frame.send({ t: 'show', view: host.views[shown], players: list, seat: shown, active, over });
+    status.textContent = turnText(list, active, over, shown); pass.hidden = true;
+  }
+
+  // ---- several players on one phone ----
+  // One hand is on screen at a time. host.shown is that seat, or null while the cover is up.
+  const LINGER = 1500; // time to see what your move did before your hand is covered
+  const locals = () => host.seats.flatMap((s, i) => (s.local ? [i] : []));
+  const shared = () => locals().length > 1;
+  const uncover = () => document.querySelectorAll('.cover').forEach((c) => c.remove());
+  function pushShared(list) {
+    const { status, pass } = host.ui, { active, over } = host, next = locals().find((i) => active.includes(i));
+    if (over && host.shown === null) return reveal(host.last);
+    const done = host.shown !== null && !over && !active.includes(host.shown);
+    if (!done) { clearTimeout(host.linger); host.linger = 0; host.peek = false; }
+    status.textContent = over || host.shown === null || done ? turnText(list, active, over, -1) : `${list[host.shown].name}’s turn`;
+    pass.hidden = !done;
+    if (host.shown === null) return cover(list, next);
+    host.frame.send({ t: 'show', id: host.reveal, view: host.views[host.shown], players: list, seat: host.shown, active, over });
+    if (!done) return;
+    pass.textContent = next === undefined ? 'Hide my hand' : `Pass to ${list[next].name}`;
+    pass.onclick = hide;
+    const mine = host;
+    if (!host.peek && !host.linger) host.linger = setTimeout(() => host === mine && hide(), LINGER);
+  }
+  function hide() {
+    clearTimeout(host.linger);
+    Object.assign(host, { linger: 0, reveal: 0, peek: false, last: host.shown ?? host.last, shown: null });
+    push();
+  }
+  // The cover stays up until the frame reports that the new player's view has replaced the old one.
+  function reveal(seat) {
+    Object.assign(host, { shown: seat, last: seat, peek: !host.active.includes(seat), reveal: ++reveals });
+    push();
+  }
+  let reveals = 0;
+  function cover(list, next) {
+    uncover();
+    const as = (i, go) => h('button', { class: go ? 'go' : '', onclick: () => reveal(i) }, `I’m ${list[i].name}`);
+    const rest = locals().filter((i) => i !== next);
+    host.ui.stage.append(h('div', { class: 'cover' },
+      h('h1', {}, next === undefined ? turnText(list, host.active, null, -1) : `Pass the phone to ${list[next].name}`),
+      next !== undefined && as(next, true),
+      h('p', {}, next === undefined ? 'Hands are hidden. Look at yours while you wait:' : 'Or look at your own hand:'),
+      h('div', { class: 'row' }, rest.map((i) => as(i)))));
   }
   let writes = Promise.resolve();
   function persist() {
