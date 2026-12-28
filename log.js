@@ -1,7 +1,7 @@
 // Connection reports: what each attempt to link two phones did, in words short enough for a chat message.
 // Kept on the phone. A guest that fails also sends its report to the host through the matchmaking service.
 window.Log = (() => {
-  const VERSION = 4, KEEP = 4;
+  const VERSION = 5, KEEP = 4;
   const load = () => { try { return JSON.parse(localStorage.getItem('log')) || {}; } catch { return {}; } };
   const data = { tries: [], inbox: [], ...load() };
   // A page that was closed halfway leaves its attempt open.
@@ -64,9 +64,14 @@ window.Log = (() => {
 
   // ---- what went wrong, and what to do about it ----
   // Android 17 keeps a browser off the local network, silently, until it has the Nearby devices permission.
+  // Chrome only asks Android for it after asking about the site, and any request to a wifi address makes it ask about the site.
+  // The address does not matter and nothing has to answer. Other browsers block the request or do not ask.
+  const canAsk = () => phone.android >= 17 && !!navigator.userAgentData;
+  const askNearby = () => { fetch('http://192.168.1.1/', { mode: 'no-cors', cache: 'no-store', targetAddressSpace: 'local', signal: AbortSignal.timeout(60000) }).catch(() => {}); };
   const nearby = () => {
     const who = phone.android >= 17 ? `This phone has Android ${phone.android}, which keeps browsers off the wifi until you allow it. Here,` :
       phone.android ? `Android 17 keeps browsers off the wifi until you allow it. This phone has Android ${phone.android}, so check the other one:` : 'Android 17 keeps browsers off the wifi until you allow it. On each phone that has it,';
+    if (canAsk()) return `This phone has Android ${phone.android}, which keeps browsers off the wifi until you allow it. Press “Allow nearby devices”. If nothing asks you, open Settings, Apps, Chrome (or the browser you use), Permissions, Nearby devices, and choose Allow. If that does not help, the wifi may keep phones apart, so try a hotspot.`;
     return `${who} open Settings, Apps, Chrome (or the browser you use), Permissions, Nearby devices, and choose Allow. Then close and reopen this page. If that does not help, the wifi may keep phones apart, so try a hotspot.`;
   };
   function explain(t) {
@@ -108,6 +113,6 @@ window.Log = (() => {
   }
   const clearInbox = () => { data.inbox = []; save(); };
 
-  const api = { ready, start: (...a) => new Try(...a), explain, own, report, receive, clearInbox, last: () => shown(1)[0], onchange: null };
+  const api = { ready, canAsk, askNearby, needsAsk: () => canAsk() && phone.local === 'prompt', start: (...a) => new Try(...a), explain, own, report, receive, clearInbox, last: () => shown(1)[0], onchange: null };
   return api;
 })();
