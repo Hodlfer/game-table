@@ -104,13 +104,30 @@
     el.addEventListener('wheel', (e) => { e.preventDefault(); zoom(...at(e), e.deltaY < 0 ? 1.15 : 1 / 1.15); }, { passive: false });
     return { el, layer };
   };
-  const kit = { h, img, toast, sheet, inspect, press, surface, url: (n) => urls[n], data: ctx.data };
+  // Full-screen reader for story cards and new rules. It is up for as long as render keeps calling it,
+  // so the game's state opens and closes it on every phone. The page survives re-renders by key.
+  const pagesAt = {};
+  const story = (pages, { key, done, label = 'Continue', wait = 'Waiting for the others' }) => {
+    document.getElementById('kit-story')?.remove();
+    const d = h('div', { id: 'kit-story', role: 'dialog', 'aria-modal': 'true' });
+    const turn = (to) => {
+      const at = pagesAt[key] = Math.min(Math.max(to, 0), pages.length - 1), p = pages[at], last = at === pages.length - 1;
+      d.replaceChildren(
+        h('div', { class: 'kit-page' }, p.img && img(p.img), p.title && h('h2', {}, p.title), [].concat(p.text || []).map((t) => h('p', {}, t))),
+        h('div', { class: 'kit-turn' }, pages.length > 1 && h('button', { disabled: !at, onclick: () => turn(at - 1) }, 'Back'),
+          pages.length > 1 && h('span', {}, `${at + 1} of ${pages.length}`),
+          !last ? h('button', { class: 'go', onclick: () => turn(at + 1) }, 'Next') : done ? h('button', { class: 'go', onclick: done }, label) : h('p', {}, wait)));
+    };
+    turn(pagesAt[key] || 0);
+    document.body.append(d);
+  };
+  const kit = { h, img, toast, sheet, inspect, press, surface, story, url: (n) => urls[n], data: ctx.data };
 
-  function sync() {
+  function sync(sealed) {
     const n = state.players.length, out = {};
     for (let s = 0; s < n; s++) out[s] = clone(G.view(state.g, s));
     const over = G.over?.(state.g) || null;
-    post({ t: 'sync', state, views: out, active: over ? [] : G.active(state.g), over });
+    post({ t: 'sync', state, views: out, active: over ? [] : G.active(state.g), over, sealed });
   }
   const on = {
     async init(m) {
@@ -121,20 +138,38 @@
       if (texts['game.css']) document.head.append(h('style', {}, texts['game.css']));
       document.body.append(h('script', {}, texts['game.js']));
       if (!G) throw new Error('This pack has no playable game in it.');
-      post({ t: 'ready' });
+      post({ t: 'ready', rules: !!G.rules });
     },
-    start(m) { state = { players: m.players, g: clone(G.setup({ ...ctx, players: m.players, options: m.options || {} })) }; sync(); },
-    restore(m) { state = m.state; sync(); },
-    action(m) {
-      try {
-        const next = clone(state.g);
-        const r = G.move(next, m.seat, m.action, ctx);
-        state = { ...state, g: r || next };
-      } catch (e) { return post({ t: 'refused', seat: m.seat, text: e.message }); }
+    // m.campaign is { c, schema } as saved, or {} for a new one. m.schema is the shape this pack works with.
+    start(m) {
+      const options = m.options || {};
+      let campaign;
+      if (m.campaign) {
+        campaign = clone(m.campaign.c ?? G.campaign.start({ ...ctx, options }));
+        if (m.campaign.c && m.campaign.schema < m.schema) campaign = clone(G.campaign.migrate(campaign, m.campaign.schema));
+      }
+      state = { players: m.players, g: clone(G.setup({ ...ctx, players: m.players, options, ...(campaign && { campaign: clone(campaign) }) })) };
+      if (campaign) post({ t: 'campaign', c: campaign, title: G.campaign.title(campaign) });
       sync();
     },
+    // The app asks once per finished game, and keeps the answer.
+    finish() {
+      const c = clone(G.campaign.finish(clone(state.g), ctx));
+      post({ t: 'finished', c, title: G.campaign.title(c), over: G.campaign.over?.(c)?.text || null });
+    },
+    rules(m) { post({ t: 'rules', html: String(G.rules(m.view, { data: ctx.data })) }); },
+    restore(m) { state = m.state; sync(); },
+    action(m) {
+      let sealed = false;
+      try {
+        const next = clone(state.g);
+        const r = G.move(next, m.seat, m.action, { ...ctx, seal() { sealed = true; } });
+        state = { ...state, g: r || next };
+      } catch (e) { return post({ t: 'refused', seat: m.seat, text: e.message }); }
+      sync(sealed);
+    },
     show(m) {
-      document.getElementById('kit-sheet')?.remove();
+      document.querySelectorAll('#kit-sheet, #kit-story').forEach((x) => x.remove());
       const root = document.getElementById('root');
       const prev = shown; shown = m;
       // A shared phone changing hands: nothing the last player had open may stay up.
