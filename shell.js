@@ -367,17 +367,19 @@
       h('button', { class: 'go' }, 'Join'), h('button', { type: 'button', class: 'text', onclick: leave }, 'Back')));
   }
   const waiting = (title, text) => show(h('div', { class: 'page' }, h('h1', {}, title), h('p', { role: 'status' }, text), h('button', { class: 'text', onclick: leave }, 'Leave')));
+  let failed = ''; // this phone's report on its last failed try
   async function join(code, again = 0) {
     const mine = guest = guest?.code === code ? guest : { code };
     if (!location.hash) try { history.replaceState(null, '', `${base()}#j-${code}`); } catch {}
     if (!again) waiting('Joining…', 'If your browser asks to reach devices on your local network, choose Allow.');
     try {
-      const link = await Net.joinRoom(code, !again && { id: me.token.slice(0, 6), name: me.name });
+      const link = await Net.joinRoom(code, failed && { from: me.token.slice(0, 6), report: failed });
       if (guest !== mine) return link.close();
-      play(link);
+      failed = ''; play(link);
     } catch (e) {
       if (guest !== mine) return;
       if (again && again < 40) return setTimeout(() => guest === mine && join(code, again + 1), Math.min(1000 * again, 8000));
+      failed = Log.own(me.name, 1).slice(0, 1500);
       show(h('div', { class: 'page' }, h('h1', {}, 'Could not join'), h('p', {}, e.message), e.fix && h('p', {}, e.fix), h('button', { class: 'go', onclick: () => { guest = null; join(code); } }, 'Try again'), reportButton(), h('button', { class: 'text', onclick: leave }, 'Back to the shelf')));
     }
   }
