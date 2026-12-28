@@ -38,6 +38,10 @@
     const q = qrcode(0, 'L'); q.addData(text); q.make();
     const box = h('div', { class: 'qr' }); box.innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }); return box;
   };
+  const confirm = (title, text, yes, go, no = 'Cancel') => {
+    const d = dialog(h('h2', {}, title), [].concat(text).filter(Boolean).map((t) => h('p', {}, t)),
+      h('button', { class: 'go', onclick: () => { d.close(); go(); } }, yes), h('button', { onclick: () => d.close() }, no));
+  };
   const base = () => location.href.split('#')[0];
   // Opens the phone's own share sheet, so a report goes out by chat in two taps.
   async function sendReport() {
@@ -79,22 +83,28 @@
   // ---- shelf ----
   async function shelf() {
     host = guest = null; try { lock?.release(); } catch {}
-    const [packs, saves] = await Promise.all([Store.all('packs'), Store.all('saves')]).catch(() => [[], []]);
+    const [packs, saves, camps, sits] = await Promise.all(['packs', 'saves', 'campaigns', 'sittings'].map((s) => Store.all(s).catch(() => [])));
     const mine = packs.filter((p) => !p.borrowed).sort((a, b) => a.meta.title.localeCompare(b.meta.title));
-    const add = (go) => h('label', { class: 'file' }, 'Add a game pack', h('input', { type: 'file', hidden: true, onchange: (e) => e.target.files[0] && importPack(e.target.files[0]) }));
+    const add = (go) => h('label', { class: 'file' }, 'Add a game pack', h('input', { type: 'file', hidden: true, onchange: (e) => e.target.files[0] && importFile(e.target.files[0]) }));
+    camps.sort((a, b) => b.at - a.at);
+    const lines = (list, p) => list.map((c) => campaignLine(c, p, sits.find((s) => s.campaign === c.id)));
+    const lost = camps.filter((c) => !mine.some((p) => p.meta.id === c.game));
     show(h('div', { class: 'page' },
       h('h1', {}, PREVIEW ? 'Try it on this phone' : 'Game table'),
       !PREVIEW && h('div', { class: 'row' }, h('button', { class: mine.length ? '' : 'go', onclick: () => joinScreen() }, 'Join a game'), mine.length ? add() : null),
-      mine.length ? h('div', { class: 'shelf' }, mine.map((p) => box(p, saves.find((s) => s.game === p.meta.id)))) :
+      mine.length ? h('div', { class: 'shelf' }, mine.map((p) => (p.meta.campaign ? campaignBox(p, lines(camps.filter((c) => c.game === p.meta.id), p)) : box(p, saves.find((s) => s.game === p.meta.id))))) :
         h('div', { class: 'empty' }, h('h2', {}, 'No games on this phone yet'), h('p', {}, 'Download a .bgame pack from your collection, then add it here. It stays on this phone.'), add()),
+      lost.length ? h('section', { class: 'panel' }, h('h2', {}, 'Campaigns without their game'), h('p', {}, 'Add the game pack to play them on this phone.'), h('ul', { class: 'camps' }, lines(lost))) : null,
       !PREVIEW && h('button', { class: 'text', onclick: reportScreen }, 'Phones not connecting? Open the report'),
       !PREVIEW && h('p', { class: 'off', style: 'text-align:center' }, `Version ${Log.version}`)));
   }
-  function box(p, save) {
-    const lid = h('div', { class: 'lid' }, p.cover ? h('img', { src: URL.createObjectURL(p.cover), alt: '' }) : p.meta.title);
+  function boxTop(p) {
     const { min, max } = p.meta.players;
-    return h('article', { class: 'box' }, lid,
-      h('div', {}, h('h2', {}, p.meta.title), h('p', {}, `${min === max ? min : `${min} to ${max}`} players${p.meta.minutes ? `, about ${p.meta.minutes} minutes` : ''}`)),
+    return [h('div', { class: 'lid' }, p.cover ? h('img', { src: URL.createObjectURL(p.cover), alt: '' }) : p.meta.title),
+      h('div', {}, h('h2', {}, p.meta.title), h('p', {}, `${min === max ? min : `${min} to ${max}`} players${p.meta.minutes ? `, about ${p.meta.minutes} minutes${p.meta.campaign ? ' a game' : ''}` : ''}`))];
+  }
+  function box(p, save) {
+    return h('article', { class: 'box' }, boxTop(p),
       h('div', { class: 'row' },
         save && h('button', { class: 'go', onclick: () => openHost(p, save) }, 'Resume game'),
         h('button', { class: save ? '' : 'go', onclick: () => {
@@ -107,6 +117,10 @@
             h('button', { class: 'go', onclick: async () => { d.close(); await Store.del('packs', p.meta.id); await Store.del('saves', p.meta.id); shelf(); } }, 'Remove'), h('button', { onclick: () => d.close() }, 'Keep it'));
         } }, 'Remove')));
   }
+  async function importFile(file) {
+    const text = await file.slice(0, 16).text();
+    return Campaign.isCopy(text) ? importCopy(file) : importPack(file);
+  }
   async function importPack(file) {
     try {
       const pack = await Pack.parse(file);
@@ -115,6 +129,101 @@
       navigator.storage?.persist?.();
       toast(`${pack.meta.title} is on your shelf`); shelf();
     } catch (e) { toast(e.name === 'QuotaExceededError' ? 'This phone is out of storage space.' : e.message); }
+  }
+
+  // ---- campaigns on the shelf ----
+  // A sitting is one game of a campaign in progress. It belongs to the campaign only as it stood when the game
+  // began, so after a step back or a newer copy the old sitting no longer counts.
+  const current = (c, sit) => !!sit && sit.head === Campaign.head(c);
+  const live = (c, sit) => current(c, sit) && !sit.done;
+  const day = (at) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  function campaignBox(p, lines) {
+    return h('article', { class: 'box' }, boxTop(p), lines.length ? h('ul', { class: 'camps' }, lines) : null,
+      h('div', { class: 'row' }, h('button', { class: lines.length ? '' : 'go', onclick: () => newCampaign(p) }, 'Start a new campaign'),
+        !PREVIEW && h('label', { class: 'file' }, 'Bring in a copy', h('input', { type: 'file', hidden: true, onchange: (e) => e.target.files[0] && importFile(e.target.files[0]) })),
+        !PREVIEW && h('button', { class: 'text', onclick: () => confirm(`Remove ${p.meta.title}?`, `This removes the game pack.${lines.length ? ' Your campaigns stay on this phone, and you can go on once you add the pack again.' : ''}`, 'Remove', async () => { await Store.del('packs', p.meta.id); shelf(); }, 'Keep it') }, 'Remove')));
+  }
+  function campaignLine(c, p, sit) {
+    return h('li', {}, h('h3', {}, c.name), h('p', {}, c.over ? `Finished. ${c.over}` : live(c, sit) ? `${c.title}. Game in progress.` : c.title),
+      !p && h('p', { class: 'off' }, c.gameTitle),
+      h('div', { class: 'row' }, p && !c.over && h('button', { class: 'go', onclick: () => continueCampaign(p, c, sit) }, 'Continue'),
+        h('button', { onclick: () => saveCopy(c) }, 'Save a copy'), h('button', { onclick: () => historyOf(c, sit) }, 'History')));
+  }
+  function historyOf(c, sit) {
+    const lost = live(c, sit) && 'The game in progress will be lost.';
+    const d = dialog(h('h2', {}, c.name), h('p', {}, c.over || c.title),
+      c.log.length ? h('ol', { class: 'log' }, [...c.log].reverse().map((e) => h('li', {}, h('b', {}, e.n ? `Game ${e.n}. ${e.text}` : e.text),
+        h('span', { class: 'off' }, [day(e.at), ...(e.players || [])].join(', ')),
+        c.snaps[e.snap] && h('button', { onclick: () => {
+          const to = Campaign.after(c.snaps[e.snap].played); d.close();
+          confirm(`Go back to ${to}?`, ['The campaign goes on from there. Where you are now stays in the history, so you can return to it.', lost], 'Go back', () => keepCampaign(Campaign.rewind(c, e.snap)));
+        } }, `Go back to ${Campaign.after(c.snaps[e.snap].played)}`)))) : h('p', {}, 'No game finished yet.'),
+      h('button', { class: 'go', onclick: () => d.close() }, 'Close'),
+      h('button', { class: 'text', onclick: () => { d.close(); confirm(`Delete “${c.name}”?`, ['This deletes the whole campaign and its history from this phone. Save a copy first if you may want it back.', lost], 'Delete it', async () => { await Store.del('campaigns', c.id); await Store.del('sittings', c.id); shelf(); }, 'Keep it'); } }, 'Delete this campaign'));
+  }
+  async function keepCampaign(c, text) {
+    try { await Store.put('campaigns', c.id, c); if (text) toast(text); } catch { toast('This phone could not save the campaign.'); }
+    shelf();
+  }
+  async function continueCampaign(p, c, sit) {
+    if (c.schema > p.meta.schema) {
+      const d = dialog(h('h2', {}, 'This campaign needs a newer game pack'), h('p', {}, `“${c.name}” was last played with version ${c.pack} of ${p.meta.title}. This phone has version ${p.meta.version}. Add the newer pack, then continue. The campaign has not been changed.`), h('button', { class: 'go', onclick: () => d.close() }, 'Close'));
+      return;
+    }
+    if (!live(c, sit)) return openHost(p, null, { rec: c, last: sit });
+    if (sit.schema === p.meta.schema) return openHost(p, sit, { rec: c });
+    confirm('The game pack was updated', `Game ${c.played + 1} was started with the old pack and cannot go on with this one. You can play it again from its start. The campaign itself is safe.`, `Play game ${c.played + 1} again`, async () => {
+      const rec = Campaign.note(c, `Game ${c.played + 1} started again after an update`);
+      try { await Store.put('campaigns', rec.id, rec); await Store.put('sittings', rec.id, { ...sit, done: true }); } catch { return toast('This phone could not save the campaign.'); }
+      openHost(p, null, { rec, last: sit });
+    });
+  }
+  const iPhone = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+  function newCampaign(p) {
+    const input = h('input', { id: 'cname', maxlength: 40, autocomplete: 'off', placeholder: 'Thursday group' });
+    show(h('form', { class: 'page', onsubmit: (e) => { e.preventDefault(); const name = input.value.trim(); if (!name) return input.focus(); openHost(p, null, { name }); } },
+      h('h1', {}, 'Start a campaign'), h('p', {}, `${p.meta.title} is played over several games, and what happens in one carries on into the next.`),
+      iPhone && !navigator.standalone && !PREVIEW && h('section', { class: 'panel' }, h('h2', {}, 'Do this first'),
+        h('p', {}, 'Safari can delete a campaign when you do not open this page for a week. Pages on the Home Screen are safe from that.'),
+        h('p', {}, 'Press Share, then Add to Home Screen, and open Game table from there. It starts empty, so add the game pack there and start the campaign.')),
+      h('label', { for: 'cname' }, 'Name of your group or campaign', input), h('button', { class: 'go' }, 'Continue'), h('button', { type: 'button', class: 'text', onclick: leave }, 'Back')));
+    input.focus();
+  }
+
+  // ---- campaign copies ----
+  async function saveCopy(c) {
+    const file = new File([Campaign.encode(c)], Campaign.fileName(c), { type: 'text/plain' });
+    if (navigator.canShare?.({ files: [file] })) try { return await navigator.share({ files: [file] }); } catch (e) { if (e.name === 'AbortError') return; }
+    const a = h('a', { href: URL.createObjectURL(file), download: file.name });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    toast('The copy is in this phone’s downloads.');
+  }
+  async function importCopy(file) {
+    let copy, mine, sit;
+    try { copy = Campaign.decode(await file.text()); [mine, sit] = await Promise.all([Store.get('campaigns', copy.id), Store.get('sittings', copy.id)]); } catch (e) { return toast(e.message); }
+    const how = mine ? Campaign.compare(mine, copy) : 'new', put = () => keepCampaign(copy, `“${copy.name}” is on this phone.`);
+    if (how === 'new') return put();
+    if (how === 'same') return toast(`“${mine.name}” is already here, at the same point.`);
+    const by = copy.played - mine.played, games = (n) => `${n} ${n === 1 ? 'game' : 'games'}`;
+    const line = (who, c) => h('p', {}, h('b', {}, who), h('br'), `${c.over || c.title}, ${games(c.played)} finished, last changed ${day(c.at)}`);
+    const d = dialog(h('h2', {}, `“${mine.name}” is already on this phone`), line('On this phone', mine), line('In the copy', copy),
+      h('p', {}, by > 0 ? `The copy is further along, by ${games(by)}.` : by < 0 ? `This phone is further along, by ${games(-by)}.` : 'Both have finished the same number of games.',
+        how === 'split' && ' They were played separately, so each has games that the other does not.', how === 'older' && ' The copy is an earlier point of the campaign on this phone.'),
+      live(mine, sit) && h('p', {}, 'If you replace it, the game in progress on this phone will be lost.'),
+      h('button', { class: how === 'newer' ? 'go' : '', onclick: () => { d.close(); put(); } }, 'Replace with the copy'),
+      h('button', { class: how === 'newer' ? '' : 'go', onclick: () => d.close() }, 'Keep what is on this phone'));
+  }
+  // A guest's phone keeps a copy too, without questions, as long as that cannot undo anything of its own.
+  async function keepGuestCopy(link, m) {
+    try {
+      const copy = Campaign.check(m.rec), [mine, sit] = await Promise.all([Store.get('campaigns', copy.id), Store.get('sittings', copy.id)]);
+      const how = mine ? Campaign.compare(mine, copy) : 'new';
+      if (how === 'new' || (how === 'newer' && !live(mine, sit))) {
+        await Store.put('campaigns', copy.id, copy); navigator.storage?.persist?.();
+        if (m.fresh) toast(`A copy of “${copy.name}” is saved on this phone too.`);
+      } else if (how !== 'same') return m.fresh && toast(`This phone has its own version of “${copy.name}”, so it did not keep this one.`);
+      link.send({ t: 'kept', head: Campaign.head(copy) });
+    } catch (e) { console.warn('Campaign copy not kept', e); }
   }
 
   // ---- game frame ----
@@ -127,8 +236,9 @@
     const hear = (e) => {
       if (e.source !== el.contentWindow || !e.data) return;
       if (e.data.t === 'boot') el.contentWindow.postMessage({ t: 'init', files: pack.files }, '*');
-      else if (e.data.t === 'ready') { f.live = true; waiting.splice(0).forEach(f.send); }
+      else if (e.data.t === 'ready') { f.live = true; f.rules = e.data.rules; waiting.splice(0).forEach(f.send); }
       else if (e.data.t === 'crash') { console.error(e.data.text); toast(`Game error: ${e.data.text}`); }
+      else if (e.data.t === 'rules') f.onrules?.(e.data.html);
       else onmsg(e.data);
     };
     addEventListener('message', hear);
@@ -138,20 +248,23 @@
   function tableScreen(frame, title) {
     const status = h('b', {}, title), pass = h('button', { class: 'go', hidden: true }, 'Pass the phone');
     const stage = h('div', { class: 'stage' }, frame.el);
-    show(h('div', { class: 'table' }, h('div', { class: 'bar' }, status, pass, h('button', { onclick: menu }, 'Menu')), stage));
+    const bar = h('div', { class: 'bar' }, status, pass, h('button', { onclick: menu }, 'Menu'));
+    show(h('div', { class: 'table' }, bar, stage));
     awake(); guard();
-    return { status, pass, stage };
+    return { status, pass, stage, bar };
   }
   const turnText = (players, active, over, seat) => over ? over.text || 'Game over' : active.includes(seat) ? 'Your turn' : active.length === 1 ? `${players[active[0]].name}’s turn` : 'Waiting for the others';
 
   // ---- hosting ----
-  async function openHost(rec, save) {
+  // camp is null for a plain game, { name } for a new campaign, or { rec, last } for one that goes on.
+  async function openHost(rec, save, camp = null) {
     const pack = await Pack.parse(rec.blob);
     host = {
       since: Date.now(), pack, code: save?.code || Net.rand(5), token: save?.token || Net.rand(12), started: !!save,
-      seats: save ? save.seats.map((s) => ({ ...s, link: null })) : [{ id: me.token, name: me.name || 'Host', local: true }],
-      state: save?.state || null, history: save?.history || [], options: save?.options || Object.fromEntries((pack.meta.options || []).map((o) => [o.id, o.choices[0].id])),
+      seats: save ? save.seats.map((s) => ({ ...s, link: null })) : camp?.rec ? seatsFrom(camp.rec, camp.last, pack.meta.players.max) : [{ id: me.token, name: me.name || 'Host', local: true }],
+      state: save?.state || null, history: save?.history || [], options: save?.options || camp?.rec?.options || Object.fromEntries((pack.meta.options || []).map((o) => [o.id, o.choices[0].id])),
       views: null, active: [], over: null, net: 'connecting', sending: new Set(),
+      camp: camp && { rec: camp.rec || null, name: camp.name, done: !!save?.done, saved: !!save?.done },
     };
     Log.clearInbox();
     if (!PREVIEW) host.box = Net.hostRoom(host.code, host.token, {
@@ -160,7 +273,14 @@
     });
     const mine = host, go = (f) => nearbyFirst(() => host === mine && f());
     if (save) return go(startHost);
-    if (!me.name) askName(() => go(lobby)); else go(lobby);
+    // On a new phone the name comes first: the seats are filled from it, or the same person would sit there twice.
+    if (!me.name) askName(() => { if (camp?.rec) host.seats = seatsFrom(camp.rec, camp.last, pack.meta.players.max); go(lobby); }); else go(lobby);
+  }
+  // The same people usually come back, so the lobby starts with the last game's names.
+  function seatsFrom(c, last, max) {
+    if (last) return last.seats.map((s) => ({ ...s, link: null }));
+    const onePhone = c.table.every((p) => p.local), others = c.table.filter((p) => p.name !== me.name);
+    return [{ id: me.token, name: me.name || 'Host', local: true }, ...others.map(({ name }) => (onePhone ? { id: Net.rand(20), name, local: true } : { id: null, name, link: null }))].slice(0, max);
   }
   function askName(next, label = 'Continue') {
     const input = h('input', { id: 'name', maxlength: 20, autocomplete: 'nickname', value: me.name });
@@ -186,18 +306,21 @@
 
   function lobby() {
     guard(); awake();
-    const { min, max } = host.pack.meta.players, n = host.seats.length;
-    const start = h('button', { class: 'go', disabled: n < min, onclick: () => startHost() }, n < min ? `Waiting for ${min - n} more` : `Start with ${n} players`);
+    const { min, max } = host.pack.meta.players, n = host.seats.length, k = host.camp;
+    const away = k && host.seats.filter((s) => !s.local && !s.link?.opened).map((s) => s.name);
+    const start = h('button', { class: 'go', disabled: n < min || !!away?.length, onclick: () => startHost() }, away?.length ? `Waiting for ${away.join(', ')}` : n < min ? `Waiting for ${min - n} more` : `Start with ${n} ${n === 1 ? 'player' : 'players'}`);
     show(h('div', { class: 'page' }, h('h1', {}, host.pack.meta.title),
+      k && h('p', {}, h('b', {}, k.rec?.name || k.name), h('br'), k.rec ? k.rec.title : 'A new campaign'),
       !PREVIEW && h('section', { class: 'panel' }, h('h2', {}, 'Scan to join'), h('p', {}, 'Friends on the same wifi point their camera here.'), ...invite()),
       h('section', { class: 'panel' }, h('h2', {}, 'Players'), seatList(false),
+        away?.length ? h('p', {}, 'Someone not playing today? Remove them. They can come back next game.') : null,
         n < max && h('button', { onclick: addLocal }, 'Add a player on this phone'),
-        (host.pack.meta.options || []).map((o) => h('label', {}, o.label, h('select', { onchange: (e) => { host.options[o.id] = e.target.value; } }, o.choices.map((c) => h('option', { value: c.id, selected: host.options[o.id] === c.id }, c.label)))))),
+        !k?.rec && (host.pack.meta.options || []).map((o) => h('label', {}, o.label, h('select', { onchange: (e) => { host.options[o.id] = e.target.value; } }, o.choices.map((c) => h('option', { value: c.id, selected: host.options[o.id] === c.id }, c.label)))))),
       start, h('button', { class: 'text', onclick: leave }, 'Back to the shelf')));
   }
   function seatList(started) {
     return h('ul', { class: 'seats' }, host.seats.map((s, i) => h('li', {}, h('span', { class: 'dot', style: `background:${COLORS[i]}` }), h('span', {}, s.name),
-      s.local ? h('span', { class: 'off' }, 'This phone') : !s.link?.opened && h('span', { class: 'off' }, s.id ? 'Disconnected' : 'Open seat'),
+      s.local ? h('span', { class: 'off' }, 'This phone') : !s.link?.opened && h('span', { class: 'off' }, host.camp && !started ? 'Not here yet' : s.id ? 'Disconnected' : 'Open seat'),
       !started && i > 0 && h('button', { class: 'text', onclick: () => { host.seats.splice(i, 1); s.link?.send({ t: 'bye', text: 'The host removed you from the game.' }); setTimeout(() => s.link?.close(), 300); changed(); } }, 'Remove'),
       started && !s.local && s.id && !s.link?.opened && h('button', { class: 'text', onclick: (e) => { s.id = null; persist(); e.target.closest('dialog').close(); toast(`The next person to join takes over from ${s.name}.`); } }, 'Free the seat'))));
   }
@@ -222,7 +345,8 @@
       if (m.t === 'hello' && !seat) return seatGuest(link, m);
       if (!seat) return;
       if (m.t === 'need') { link.send({ t: 'pack', size: host.pack.blob.size }); link.sendBlob(host.pack.blob); }
-      if (m.t === 'have') { link.ready = true; if (host.started) push(); }
+      if (m.t === 'have') { link.ready = true; if (host.started) push(); sendCopy(link); }
+      if (m.t === 'kept') link.kept = m.head;
       if (m.t === 'act' && host.started) host.frame?.send({ t: 'action', seat: host.seats.indexOf(seat), action: m.action });
       if (m.t === 'leave') { if (!host.started) host.seats.splice(host.seats.indexOf(seat), 1); link.close(); }
     };
@@ -232,6 +356,7 @@
     const id = String(m.token || '').slice(0, 40), name = String(m.name || 'Guest').trim().slice(0, 20) || 'Guest';
     let s = id && host.seats.find((x) => x.id === id && !x.local);
     if (s) { const old = s.link; s.link = link; if (old && old !== link) old.close(); }
+    else if (!host.started && (s = host.camp && host.seats.find((x) => !x.id && !x.local && x.name.toLowerCase() === name.toLowerCase()))) Object.assign(s, { id, name, link });
     else if (!host.started && host.seats.length < host.pack.meta.players.max) host.seats.push(s = { id, name, link });
     else if (host.started && (s = host.seats.find((x) => !x.id && !x.local))) Object.assign(s, { id, name, link });
     else { link.send({ t: 'bye', text: host.started ? 'This game has already started and every seat is taken.' : 'This game is full.' }); return setTimeout(() => link.close(), 500); }
@@ -242,7 +367,7 @@
   async function startHost() {
     const mine = host;
     const names = players().map(({ name, color }) => ({ name, color }));
-    session.set('hosting', host.pack.meta.id);
+    session.set('hosting', host.pack.meta.id); session.set('campaign', host.camp?.rec?.id);
     host.started = true;
     // A shared phone always opens covered: after a reload, nobody knows whose hands it is in.
     host.last = host.seats.findIndex((s) => s.local); host.shown = shared() ? null : host.last;
@@ -250,18 +375,71 @@
     if (host !== mine) return;
     host.ui = tableScreen(host.frame, host.pack.meta.title);
     if (host.state) host.frame.send({ t: 'restore', state: host.state });
-    else host.frame.send({ t: 'start', players: names, options: host.options });
+    else host.frame.send({ t: 'start', players: names, options: host.options, ...(host.camp && { schema: host.pack.meta.schema, campaign: host.camp.rec ? { c: host.camp.rec.c, schema: host.camp.rec.schema } : {} }) });
     changed();
   }
   function fromHostFrame(m) {
+    const k = host.camp, meta = host.pack.meta;
     if (m.t === 'sync') {
-      if (host.state && !host.undoing && JSON.stringify(host.state) !== JSON.stringify(m.state)) host.history = [...host.history, host.state].slice(-15);
+      if (m.sealed || k?.done) host.history = [];
+      else if (host.state && !host.undoing && JSON.stringify(host.state) !== JSON.stringify(m.state)) host.history = [...host.history, host.state].slice(-15);
       host.undoing = false;
       Object.assign(host, { state: m.state, views: m.views, active: m.active, over: m.over });
       persist(); push();
-    } else if (m.t === 'drawn') { if (host.reveal && m.id === host.reveal) { host.reveal = 0; uncover(); } }
+      if (k && !m.over) k.asked = false;
+      else if (k?.done) nextButton();
+      else if (k && !k.asked) { k.asked = true; host.frame.send({ t: 'finish' }); }
+    } else if (m.t === 'campaign') {
+      const now = { c: m.c, title: m.title, schema: meta.schema, pack: meta.version };
+      if (!k.rec) { k.rec = Campaign.start({ ...now, game: meta.id, gameTitle: meta.title, name: k.name, options: host.options }); session.set('campaign', k.rec.id); navigator.storage?.persist?.(); }
+      else if (k.rec.schema !== meta.schema) k.rec = Campaign.update(k.rec, now);
+      else return;
+      writeCampaign();
+    } else if (m.t === 'finished') { if (host.over && !k.done) finishGame(m); }
+    else if (m.t === 'drawn') { if (host.reveal && m.id === host.reveal) { host.reveal = 0; uncover(); } }
     else if (m.t === 'act' && host.shown !== null) host.frame.send({ t: 'action', seat: host.shown, action: m.action });
     else if (m.t === 'refused') { const s = host.seats[m.seat]; s?.local ? host.frame.send({ t: 'toast', text: m.text }) : s?.link?.send({ t: 'refused', text: m.text }); }
+  }
+  // ---- between two games of a campaign ----
+  const writeCampaign = () => { const k = host.camp, rec = k.rec; return writes = writes.then(() => Store.put('campaigns', rec.id, rec)).then(() => { k.saved = true; }, () => { k.saved = false; toast('This phone could not save the campaign.'); }); };
+  // The one moment a campaign changes. If the write fails, the finished sitting stays as it was and can be finished again.
+  async function finishGame(m) {
+    const mine = host, k = host.camp, { meta } = host.pack;
+    k.rec = Campaign.finish(k.rec, { c: m.c, title: m.title, over: m.over, schema: meta.schema, pack: meta.version, table: host.seats.map((s) => ({ name: s.name, local: !!s.local })), text: host.over.text || 'Game over' });
+    Object.assign(k, { done: true, saved: false }); host.history = [];
+    await writeCampaign();
+    if (host !== mine) return;
+    persist(); host.seats.forEach((s) => sendCopy(s.link, true)); nextButton();
+  }
+  // Nothing goes out before the first change: a campaign nobody has played needs no copy.
+  function sendCopy(link, fresh = false) { const c = host.camp?.rec; if (c && c.line.length > 1 && link?.ready) link.sendBig({ t: 'campaign', rec: c, fresh }); }
+  function nextButton() {
+    const { bar } = host.ui; if (bar.querySelector('.next')) return;
+    bar.lastChild.before(h('button', { class: 'go next', onclick: nextDialog }, host.camp.rec.over ? 'Campaign' : 'Next game'));
+  }
+  function nextDialog() {
+    const { rec, saved } = host.camp, others = host.seats.filter((s) => s.link && s.link.kept === Campaign.head(rec)).map((s) => s.name);
+    const d = dialog(h('h2', {}, rec.name), h('p', {}, rec.over ? `The campaign is finished. ${rec.over}` : `Game ${rec.played} is finished. Next: ${rec.title}.`),
+      h('p', {}, saved ? `The campaign is saved on this phone${others.length ? `, with a copy on the phone of ${others.join(' and ')}` : ''}.` : 'This phone could not save the campaign. Save a copy now, or the last game is lost.'),
+      !rec.over && h('button', { class: 'go', onclick: () => { d.close(); toLobby(); } }, 'Play the next game'),
+      h('button', { onclick: () => saveCopy(rec) }, 'Save a copy'), h('button', { onclick: () => d.close() }, 'Back to the table'));
+  }
+  // Everyone stays connected and lands in the lobby together.
+  function toLobby() {
+    clearTimeout(host.linger); host.frame?.end();
+    Object.assign(host, { started: false, state: null, history: [], views: null, active: [], over: null, frame: null, ui: null, linger: 0, reveal: 0, peek: false });
+    Object.assign(host.camp, { done: false, asked: false });
+    session.set('hosting', null);
+    show(); changed();
+  }
+  function restartGame() {
+    const n = host.camp.rec.played + 1;
+    confirm(`Play game ${n} again from its start?`, 'Everything that happened in this game is undone. The campaign’s history will say so.', 'Start it again', () => {
+      host.camp.rec = Campaign.note(host.camp.rec, `Game ${n} started again`);
+      writeCampaign(); const sit = { ...record(), done: true };
+      writes = writes.then(() => Store.put('sittings', sit.campaign, sit)).catch(() => {});
+      toLobby();
+    });
   }
   function push() {
     if (!host?.views) return;
@@ -316,11 +494,15 @@
       h('div', { class: 'row' }, rest.map((i) => as(i)))));
   }
   let writes = Promise.resolve();
+  function record() {
+    const { pack, code, token, seats, state, history, options, camp } = host;
+    return { game: pack.meta.id, code, token, state, history, options, seats: seats.map(({ id, name, local }) => ({ id, name, local })), at: Date.now(),
+      ...(camp && { campaign: camp.rec.id, head: Campaign.head(camp.rec), schema: pack.meta.schema, done: camp.done }) };
+  }
   function persist() {
-    if (!host?.started || !host.state) return;
-    const { pack, code, token, seats, state, history, options } = host;
-    const rec = { game: pack.meta.id, code, token, state, history, options, seats: seats.map(({ id, name, local }) => ({ id, name, local })), at: Date.now() };
-    writes = writes.then(() => Store.put('saves', pack.meta.id, rec)).catch(() => toast('This phone could not save the game.'));
+    if (!host?.started || !host.state || (host.camp?.done && !host.camp.saved)) return;
+    const rec = record(), [store, key] = host.camp ? ['sittings', rec.campaign] : ['saves', rec.game];
+    writes = writes.then(() => Store.put(store, key, rec)).catch(() => toast('This phone could not save the game.'));
   }
 
   // ---- joining without internet ----
@@ -414,7 +596,10 @@
         const rec = (await Store.all('packs').catch(() => [])).find((p) => p.meta.hash === m.hash);
         if (rec) { g.pack = await Pack.parse(rec.blob); link.send({ t: 'have' }); } else link.send({ t: 'need' });
       } else if (m.t === 'pack') { parts = []; got = 0; g.size = m.size; guestLobby(); }
-      else if (m.t === 'lobby') { g.players = m.players; g.title = m.title; g.seat = m.seat; if (!g.playing) guestLobby(); }
+      else if (m.t === 'lobby') { g.players = m.players; g.title = m.title; g.seat = m.seat;
+        if (g.playing && !m.started) { g.frame?.end(); g.playing = false; g.framing = g.frame = g.ui = null; } // the host is setting up the next game
+        if (!g.playing) guestLobby();
+      } else if (m.t === 'campaign') keepGuestCopy(link, m);
       else if (m.t === 'play') { g.last = m; g.playing = true; guestTable(); }
       else if (m.t === 'refused') g.frame?.send({ t: 'toast', text: m.text });
       else if (m.t === 'bye') { g.gone = true; link.close(); guest = null; show(h('div', { class: 'page' }, h('h1', {}, 'You’re out of the game'), h('p', {}, m.text), h('button', { class: 'go', onclick: leave }, 'Back to the shelf'))); }
@@ -450,10 +635,10 @@
   async function guestTable() {
     const g = guest;
     if (!g.framing) {
-      g.framing = true;
-      g.frame = await makeFrame(g.pack, (m) => { if (m.t !== 'act') return; g.link?.opened ? g.link.send({ t: 'act', action: m.action }) : g.frame.send({ t: 'toast', text: 'Reconnecting to the host. Try again in a moment.' }); });
-      if (guest !== g) return;
-      g.ui = tableScreen(g.frame, g.title);
+      const run = g.framing = {};
+      const f = await makeFrame(g.pack, (m) => { if (m.t !== 'act') return; g.link?.opened ? g.link.send({ t: 'act', action: m.action }) : g.frame.send({ t: 'toast', text: 'Reconnecting to the host. Try again in a moment.' }); });
+      if (guest !== g || g.framing !== run) return f.end();
+      g.frame = f; g.ui = tableScreen(g.frame, g.title);
     }
     if (!g.ui) return;
     const m = g.last;
@@ -464,13 +649,22 @@
   // ---- menu ----
   function menu() {
     const s = host || guest; if (!s) return;
-    const rules = s.pack?.files['rules.html'];
+    const rules = s.pack?.files['rules.html'], k = host?.camp;
     const d = dialog(h('h2', {}, s.pack.meta.title), host && seatList(true),
       host && !PREVIEW && h('button', { onclick: () => { d.close(); const x = dialog(h('h2', {}, 'Scan to join'), ...invite(), h('button', { onclick: () => x.close() }, 'Close')); } }, 'Show the join code'),
       host && h('button', { disabled: !host.history.length, onclick: () => { d.close(); host.undoing = true; host.state = host.history.pop(); host.frame.send({ t: 'restore', state: host.state }); toast('Took back the last move'); } }, 'Undo the last move'),
-      rules && h('button', { onclick: async () => { d.close(); const x = dialog(h('h2', {}, 'Rules'), h('iframe', { sandbox: '', title: 'Rules', srcdoc: `<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>body{font:17px/1.55 system-ui;margin:18px;color:#2a1a3a}h1,h2{line-height:1.15}</style>${await rules.text()}` }), h('button', { onclick: () => x.close() }, 'Close')); } }, 'Read the rules'),
+      k?.done && h('button', { onclick: () => { d.close(); nextDialog(); } }, 'Campaign'),
+      k?.rec && !k.done && h('button', { onclick: () => { d.close(); restartGame(); } }, 'Play this game again from its start'),
+      (rules || s.frame?.rules) && h('button', { onclick: async () => { d.close(); const x = dialog(h('h2', {}, 'Rules'), h('iframe', { sandbox: '', title: 'Rules', srcdoc: `<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>body{font:17px/1.55 system-ui;margin:18px;color:#2a1a3a}h1,h2{line-height:1.15}</style>${await rulesNow(s)}` }), h('button', { onclick: () => x.close() }, 'Close')); } }, 'Read the rules'),
       h('button', { onclick: () => { d.close(); leave(); } }, host ? 'Save and go to the shelf' : 'Leave the game'),
       h('button', { class: 'go', onclick: () => d.close() }, 'Back to the game'));
+  }
+  // Rules that grow come from the game itself, for what this phone may know.
+  function rulesNow(s) {
+    const file = async () => (await s.pack.files['rules.html']?.text()) || '';
+    const view = s === host ? host.views?.[host.shown ?? locals()[0]] : s.last?.view;
+    if (!s.frame?.rules || !view) return file();
+    return new Promise((res) => { s.frame.onrules = res; s.frame.send({ t: 'rules', view }); setTimeout(() => res(file()), 3000); });
   }
   function leave() {
     const H = host, G = guest; host = guest = null; guardOn = false; session.set('hosting', null);
@@ -484,7 +678,12 @@
   async function route() {
     // Android can discard a background tab. If this tab was hosting, pick the game straight back up.
     const was = session.get('hosting');
-    if (was) {
+    if (was && session.get('campaign')) {
+      const id = session.get('campaign');
+      const [p, c, sit] = await Promise.all([Store.get('packs', was), Store.get('campaigns', id), Store.get('sittings', id)]).catch(() => []);
+      if (p && c && current(c, sit) && sit.schema === p.meta.schema) return openHost(p, sit, { rec: c });
+      session.set('hosting', null);
+    } else if (was) {
       const [rec, save] = await Promise.all([Store.get('packs', was), Store.get('saves', was)]).catch(() => []);
       if (rec && save) return openHost(rec, save);
       session.set('hosting', null);

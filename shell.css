@@ -25,13 +25,19 @@ label{display:grid;gap:6px;font-weight:700}
 .box{display:grid;gap:14px;align-content:start}
 .box .lid{aspect-ratio:1.25;border-radius:10px;overflow:hidden;background:var(--hot);box-shadow:0 10px 0 -2px #0003;display:grid;place-items:center;color:#fff;font:400 36px/1 Lilita;text-align:center}
 .box .lid img{width:100%;height:100%;object-fit:cover;display:block}
+.camps,.log{list-style:none;margin:0;padding:0;display:grid;gap:14px}
+.camps li{background:var(--panel);border-radius:16px;padding:16px;display:grid;gap:10px}
+.panel .camps li{padding:14px 0 0;border-top:2px solid var(--line);border-radius:0}
+.camps h3{margin:0;font-size:20px;line-height:1.2;overflow-wrap:anywhere}
+.log li{display:grid;gap:6px;padding-top:12px;border-top:2px solid var(--line)}
 .empty{border:3px dashed var(--ink);border-radius:20px;padding:34px 22px;display:grid;gap:14px;justify-items:start}
 .qr{background:#fff;border-radius:16px;padding:14px;width:min(100%,320px);margin:0 auto}
 .qr svg{display:block;width:100%;height:auto}
 .code{font:400 40px/1 Lilita;letter-spacing:.12em;text-align:center}
 .seats{list-style:none;margin:0;padding:0;display:grid;gap:8px}
-.seats li{display:flex;align-items:center;gap:12px;min-height:48px;border-bottom:2px solid var(--line)}
-.seats li span:nth-child(2){flex:1;font-weight:700;overflow:hidden;text-overflow:ellipsis}
+.seats li{display:flex;flex-wrap:wrap;align-items:center;gap:12px;min-height:48px;border-bottom:2px solid var(--line)}
+.seats li span:nth-child(2){flex:1 0 72px;font-weight:700;overflow:hidden;text-overflow:ellipsis}
+.seats button{white-space:nowrap;margin-left:auto}
 .dot{width:18px;height:18px;border-radius:50%;flex:none}
 .off{opacity:.6;font-weight:500}
 video{width:100%;max-height:50vh;border-radius:14px;background:#000;object-fit:cover}
