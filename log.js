@@ -1,7 +1,7 @@
 // Connection reports: what each attempt to link two phones did, in words short enough for a chat message.
 // Kept on the phone. A guest that fails also sends its report to the host through the matchmaking service.
 window.Log = (() => {
-  const VERSION = 5, KEEP = 4;
+  const VERSION = 6, KEEP = 4;
   const load = () => { try { return JSON.parse(localStorage.getItem('log')) || {}; } catch { return {}; } };
   const data = { tries: [], inbox: [], ...load() };
   // A page that was closed halfway leaves its attempt open.
@@ -80,7 +80,7 @@ window.Log = (() => {
     if (t.result === 'no-service') return say('NO-SERVICE', 'This phone could not reach the online join service.', 'Check its internet, or ask the host to use “Join without internet”.');
     if (t.result === 'no-room') return say('NO-ROOM', 'No game is open with that code.', 'Check the code, and that the host still has the game on screen.');
     if (t.result === 'dropped') return say('SERVICE-DROPPED', 'The online join service hung up before the host could answer.', 'Try again, or ask the host to use “Join without internet”.');
-    if (t.result === 'no-answer') return say('NO-ANSWER', 'The host’s phone did not answer.', 'Ask the host to keep the game on screen, then try again.');
+    if (t.result === 'no-answer') return say('NO-ANSWER', 'The host’s phone did not answer.', 'Ask the host to reload their page and keep the game on screen, then try again.');
     if (t.result === 'interrupted') return say('INTERRUPTED', 'The page was closed before the phones connected.', 'Try again.');
     if (t.answered || t.heard) return say('HALF-OPEN', 'The phones reached each other, but the connection did not finish.', 'Try again. If it repeats, turn off any VPN on both phones.');
     if (!t.mine.length) return say('NO-ADDRESS', 'The browser did not find a wifi network on this phone.', 'Join the same wifi or hotspot, then reload this page.');
@@ -113,6 +113,6 @@ window.Log = (() => {
   }
   const clearInbox = () => { data.inbox = []; save(); };
 
-  const api = { ready, canAsk, askNearby, needsAsk: () => canAsk() && phone.local === 'prompt', start: (...a) => new Try(...a), explain, own, report, receive, clearInbox, last: () => shown(1)[0], onchange: null };
+  const api = { version: VERSION, ready, canAsk, askNearby, needsAsk: () => canAsk() && phone.local === 'prompt', start: (...a) => new Try(...a), explain, own, report, receive, clearInbox, last: () => shown(1)[0], onchange: null };
   return api;
 })();
