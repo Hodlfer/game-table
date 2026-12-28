@@ -1,0 +1,108 @@
+// Connection reports: what each attempt to link two phones did, in words short enough for a chat message.
+// Kept on the phone. A guest that fails also sends its report to the host through the matchmaking service.
+window.Log = (() => {
+  const VERSION = 3, KEEP = 4;
+  const load = () => { try { return JSON.parse(localStorage.getItem('log')) || {}; } catch { return {}; } };
+  const data = { tries: [], inbox: [], ...load() };
+  // A page that was closed halfway leaves its attempt open.
+  data.tries.forEach((t) => { t.result ||= 'interrupted'; });
+  const save = () => { try { localStorage.setItem('log', JSON.stringify(data)); } catch {} api.onchange?.(); };
+
+  // ---- this phone ----
+  const phone = { os: 'unknown system', android: 0, browser: 'unknown browser', model: '', local: '' };
+  const ua = navigator.userAgent;
+  {
+    const os = ua.match(/Android (\d+)/), ios = ua.match(/(?:iPhone|CPU) OS (\d+[_\d]*)/);
+    phone.os = os ? 'Android' : ios ? `iOS ${ios[1].replace(/_/g, '.')}` : (ua.match(/Windows|Mac OS X|CrOS|Linux/) || [phone.os])[0];
+    const b = [['Samsung Internet', /SamsungBrowser\/([\d.]+)/], ['Edge', /EdgA?\/([\d.]+)/], ['Opera', /OPR\/([\d.]+)/], ['Firefox', /(?:Firefox|FxiOS)\/([\d.]+)/], ['Chrome', /(?:Chrome|CriOS)\/([\d.]+)/], ['Safari', /Version\/([\d.]+)/]].find(([, re]) => re.test(ua));
+    if (b) phone.browser = `${b[0]} ${ua.match(b[1])[1].split('.')[0]}`;
+    if (/; wv\)/.test(ua)) phone.browser += ' inside another app';
+  }
+  // Chrome's user agent claims Android 10 on every phone, so the real version has to be asked for.
+  const ready = Promise.all([
+    navigator.userAgentData?.getHighEntropyValues?.(['platformVersion', 'model']).then((v) => {
+      phone.model = v.model || '';
+      if (v.platform === 'Android') { phone.android = parseInt(v.platformVersion) || 0; if (phone.android) phone.os = `Android ${phone.android}`; }
+    }),
+    ...['local-network-access', 'local-network'].map((name) => navigator.permissions?.query({ name }).then((p) => { phone.local = p.state; p.onchange = () => { phone.local = p.state; }; })),
+  ].map((p) => Promise.resolve(p).catch(() => {})));
+  const phoneLine = () => [phone.os, phone.browser, phone.model].filter(Boolean).join(', ');
+
+  // ---- addresses: private ones help, internet ones are left out ----
+  const PRIVATE = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
+  const kind = (ip) => PRIVATE.test(ip) ? ip : /\.local$/i.test(ip) ? 'hidden' : /^f[de]/i.test(ip) ? 'local IPv6' : ip.includes(':') ? 'IPv6' : 'mobile or internet';
+  const addresses = (sdp) => [...new Set([...String(sdp).matchAll(/^a=candidate:\S+ \d+ udp \d+ (\S+) \d+ typ host/gim)].map((m) => kind(m[1])))];
+  const nets = (list) => list.filter((a) => PRIVATE.test(a)).map((a) => a.split('.').slice(0, 3).join('.'));
+
+  // ---- one attempt ----
+  class Try {
+    constructor(role, way, code = '') {
+      Object.assign(this, { role, way, code, at: Date.now(), net: navigator.connection?.type || '', steps: [], mine: [], theirs: [], sent: 0, answered: 0, heard: 0, result: '' });
+      data.tries = [...data.tries, this].slice(-KEEP); save();
+    }
+    note(text) { if (!this.result && this.steps.length < 14) { this.steps.push([Date.now() - this.at, text]); save(); } }
+    watch(pc) {
+      pc.addEventListener('iceconnectionstatechange', () => this.note(`link ${pc.iceConnectionState}`));
+      const look = async () => {
+        if (this.result) return clearInterval(timer);
+        this.mine = addresses(pc.localDescription?.sdp); this.theirs = addresses(pc.remoteDescription?.sdp);
+        const sum = { sent: 0, answered: 0, heard: 0 };
+        try {
+          (await pc.getStats()).forEach((s) => {
+            if (s.type !== 'candidate-pair') return;
+            sum.sent += s.requestsSent || 0; sum.answered += s.responsesReceived || 0; sum.heard += s.requestsReceived || 0;
+          });
+        } catch { return; }
+        // The browser forgets address pairs it gave up on, so keep the highest counts seen.
+        for (const k in sum) this[k] = Math.max(this[k], sum[k]);
+      };
+      const timer = setInterval(look, 500);
+    }
+    end(result) { if (this.result) return this; this.result = result; this.took = Date.now() - this.at; save(); return this; }
+    drop() { data.tries = data.tries.filter((t) => t !== this); this.result = 'dropped'; save(); }
+  }
+
+  // ---- what went wrong, and what to do about it ----
+  // Android 17 keeps a browser off the local network, silently, until it has the Nearby devices permission.
+  const NEARBY = 'On every Android phone in the game, open Settings, Apps, Chrome (or the browser you use), Permissions, Nearby devices, and choose Allow. Then close and reopen this page. If that is not listed or does not help, the wifi may keep phones apart, so try a hotspot.';
+  function explain(t) {
+    const say = (id, what, fix) => ({ id, what, fix });
+    if (t.result === 'connected') return say('OK', 'Connected.', '');
+    if (t.result === 'no-service') return say('NO-SERVICE', 'This phone could not reach the online join service.', 'Check its internet, or ask the host to use “Join without internet”.');
+    if (t.result === 'no-room') return say('NO-ROOM', 'No game is open with that code.', 'Check the code, and that the host still has the game on screen.');
+    if (t.result === 'no-answer') return say('NO-ANSWER', 'The host’s phone did not answer.', 'Ask the host to keep the game on screen, then try again.');
+    if (t.result === 'interrupted') return say('INTERRUPTED', 'The page was closed before the phones connected.', 'Try again.');
+    if (t.answered || t.heard) return say('HALF-OPEN', 'The phones reached each other, but the connection did not finish.', 'Try again. If it repeats, turn off any VPN on both phones.');
+    if (!t.mine.length) return say('NO-ADDRESS', 'The browser did not find a wifi network on this phone.', 'Join the same wifi or hotspot, then reload this page.');
+    const a = nets(t.mine), b = nets(t.theirs);
+    if (a.length && b.length && !a.some((n) => b.includes(n))) return say('OTHER-NETWORK', 'The phones seem to be on different networks.', 'Put both on the same wifi, turn off any VPN, then try again.');
+    return say('BLOCKED', 'The phones found each other, but nothing got through between them.', NEARBY);
+  }
+
+  // ---- the message people send ----
+  const clock = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const sec = (ms) => `${(ms / 1000).toFixed(1)}s`;
+  function tryText(t) {
+    const e = explain(t), list = (a) => a.join(', ') || 'none';
+    return [
+      `${clock(t.at)} ${t.role === 'host' ? 'hosting' : 'joining'}${t.code ? ` ${t.code.toUpperCase()}` : ''} by ${t.way}: ${t.result ? `${e.id}${t.took ? ` after ${sec(t.took)}` : ''}` : 'still trying'}`,
+      `  here: ${list(t.mine)}${t.net ? ` (${t.net})` : ''}`, `  other phone: ${list(t.theirs)}`,
+      `  checks sent ${t.sent}, answered ${t.answered}, received ${t.heard}`,
+      `  ${t.steps.map(([ms, s]) => `${sec(ms)} ${s}`).join(' > ')}`].join('\n');
+  }
+  const shown = (n) => data.tries.filter((t) => t.steps.length).slice(-n);
+  function own(name, n = 2) {
+    const tries = shown(n), last = tries.at(-1);
+    return [`${name || 'No name'}: ${phoneLine()}`, last?.result && explain(last).what, phone.local && `Site permission for local network: ${phone.local}`, ...tries.map(tryText)].filter(Boolean).join('\n');
+  }
+  const report = (name) => [`Game table connection report (v${VERSION})`, own(name), ...data.inbox.map((r) => `Sent by a guest at ${clock(r.at)}\n${r.text}`)].join('\n\n');
+  // Reports from guests arrive over the network: plain text, capped, one per phone.
+  function receive(from, text) {
+    if (typeof text !== 'string') return;
+    data.inbox = [...data.inbox.filter((r) => r.from !== from), { from: String(from).slice(0, 40), at: Date.now(), text: text.slice(0, 1500) }].slice(-5); save();
+  }
+  const clearInbox = () => { data.inbox = []; save(); };
+
+  const api = { ready, start: (...a) => new Try(...a), explain, own, report, receive, clearInbox, last: () => shown(1)[0], onchange: null };
+  return api;
+})();

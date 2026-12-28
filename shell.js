@@ -39,6 +39,17 @@
     const box = h('div', { class: 'qr' }); box.innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }); return box;
   };
   const base = () => location.href.split('#')[0];
+  // Opens the phone's own share sheet, so a report goes out by chat in two taps.
+  async function sendReport() {
+    const text = Log.report(me.name);
+    if (!navigator.share) return copy(text);
+    try { await navigator.share({ text }); } catch (e) { if (e.name !== 'AbortError') copy(text); }
+  }
+  const reportButton = () => h('button', { type: 'button', onclick: sendReport }, 'Send connection report');
+  function reportScreen() {
+    const d = dialog(h('h2', {}, 'Connection report'), h('p', {}, 'It has your name here, phone model, browser and wifi address. It has nothing from your games.'),
+      h('pre', { class: 'report' }, Log.report(me.name)), h('button', { class: 'go', onclick: sendReport }, 'Send'), h('button', { onclick: () => d.close() }, 'Close'));
+  }
   let lock;
   const awake = async () => { try { lock = await navigator.wakeLock?.request('screen'); } catch {} };
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && (host || guest)) { awake(); host?.box?.wake(); } });
@@ -57,7 +68,8 @@
       h('h1', {}, PREVIEW ? 'Try it on this phone' : 'Game table'),
       !PREVIEW && h('div', { class: 'row' }, h('button', { class: mine.length ? '' : 'go', onclick: () => joinScreen() }, 'Join a game'), mine.length ? add() : null),
       mine.length ? h('div', { class: 'shelf' }, mine.map((p) => box(p, saves.find((s) => s.game === p.meta.id)))) :
-        h('div', { class: 'empty' }, h('h2', {}, 'No games on this phone yet'), h('p', {}, 'Download a .bgame pack from your collection, then add it here. It stays on this phone.'), add())));
+        h('div', { class: 'empty' }, h('h2', {}, 'No games on this phone yet'), h('p', {}, 'Download a .bgame pack from your collection, then add it here. It stays on this phone.'), add()),
+      !PREVIEW && h('button', { class: 'text', onclick: reportScreen }, 'Phones not connecting? Open the report')));
   }
   function box(p, save) {
     const lid = h('div', { class: 'lid' }, p.cover ? h('img', { src: URL.createObjectURL(p.cover), alt: '' }) : p.meta.title);
@@ -117,11 +129,12 @@
   async function openHost(rec, save) {
     const pack = await Pack.parse(rec.blob);
     host = {
-      pack, code: save?.code || Net.rand(5), token: save?.token || Net.rand(12), started: !!save,
+      since: Date.now(), pack, code: save?.code || Net.rand(5), token: save?.token || Net.rand(12), started: !!save,
       seats: save ? save.seats.map((s) => ({ ...s, link: null })) : [{ id: me.token, name: me.name || 'Host', local: true }],
       state: save?.state || null, history: save?.history || [], options: save?.options || Object.fromEntries((pack.meta.options || []).map((o) => [o.id, o.choices[0].id])),
       views: null, active: [], over: null, net: 'connecting', sending: new Set(),
     };
+    Log.clearInbox();
     if (!PREVIEW) host.box = Net.hostRoom(host.code, host.token, {
       onlink: addLink,
       onstate: (s) => { if (host) { host.net = s; paintNet(); } },
@@ -140,7 +153,16 @@
   function paintNet() { const el = document.getElementById('net'); if (el) el.textContent = netText(); }
   const invite = () => [qr(`${base()}#j-${host.code}`), h('p', { class: 'code' }, host.code.toUpperCase()),
     h('p', { id: 'net', role: 'status' }, netText()),
+    h('div', { id: 'trouble', role: 'status' }, trouble()),
     h('button', { onclick: offlineHost }, 'Join without internet')];
+  // The host learns when a phone found the game but could not get in.
+  function trouble() {
+    const t = Log.last();
+    if (!host || !t || t.role !== 'host' || t.at < host.since || !t.result || t.result === 'connected') return [];
+    const e = Log.explain(t);
+    return [h('b', {}, 'A phone tried to join but could not connect.'), h('p', {}, `${e.what} ${e.fix}`), reportButton()];
+  }
+  Log.onchange = () => document.getElementById('trouble')?.replaceChildren(...trouble());
 
   function lobby() {
     guard(); awake();
@@ -286,11 +308,11 @@
     let stream, stop = false, off;
     const d = dialog(h('h2', {}, 'Join without internet'), h('p', {}, 'Both phones need to be on the same wifi or hotspot.'));
     const body = d.firstChild;
-    d.addEventListener('close', () => { stop = true; stream?.getTracks().forEach((t) => t.stop()); if (off && !off.used) off.link.close(); if (host && !host.started) lobby(); });
+    d.addEventListener('close', () => { stop = true; stream?.getTracks().forEach((t) => t.stop()); if (off && !off.used) off.cancel(); if (host && !host.started) lobby(); });
     // Camera access first: it also lets the browser share this phone's real wifi address, which hotspots often need.
     try { stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }); } catch {}
     try { off = await Net.offlineOffer(); } catch (e) { body.append(h('p', {}, e.message)); return; }
-    if (stop) return off.link.close();
+    if (stop) return off.cancel();
     const use = async (text) => {
       const code = text.trim().replace(/^.*#a-/, '');
       if (off.used || !code.includes('~')) return false;
@@ -329,10 +351,10 @@
       const { link, code: ans } = await Net.offlineAnswer(code);
       guest = { offline: true };
       link.onopen = () => play(link);
-      link.onclose = () => { if (guest && !guest.link) { wait.textContent = 'The phones could not connect. Check that both are on the same wifi, then ask the host for a new code.'; } };
+      link.onclose = () => { if (guest && !guest.link) { const e = Log.explain(link.log); page.querySelector('.qr')?.remove(); wait.textContent = `${e.what} ${e.fix} Then ask the host for a new code.`; wait.after(reportButton()); } };
       wait.textContent = 'The host points their phone at this code. The game opens by itself.';
-      wait.after(qr(ans), h('button', { onclick: () => copy(ans) }, 'Copy the code instead'));
-    } catch (e) { wait.textContent = `${e.message} Ask the host for a new code.`; }
+      if (!link.closed) wait.after(qr(ans), h('button', { onclick: () => copy(ans) }, 'Copy the code instead'));
+    } catch (e) { wait.textContent = `${e.message} Ask the host for a new code.`; wait.after(reportButton()); }
   }
 
   // ---- joining ----
@@ -350,13 +372,13 @@
     if (!location.hash) try { history.replaceState(null, '', `${base()}#j-${code}`); } catch {}
     if (!again) waiting('Joining…', 'If your browser asks to reach devices on your local network, choose Allow.');
     try {
-      const link = await Net.joinRoom(code);
+      const link = await Net.joinRoom(code, !again && { id: me.token.slice(0, 6), name: me.name });
       if (guest !== mine) return link.close();
       play(link);
     } catch (e) {
       if (guest !== mine) return;
       if (again && again < 40) return setTimeout(() => guest === mine && join(code, again + 1), Math.min(1000 * again, 8000));
-      show(h('div', { class: 'page' }, h('h1', {}, 'Could not join'), h('p', {}, e.message), h('button', { class: 'go', onclick: () => { guest = null; join(code); } }, 'Try again'), h('button', { class: 'text', onclick: leave }, 'Back to the shelf')));
+      show(h('div', { class: 'page' }, h('h1', {}, 'Could not join'), h('p', {}, e.message), e.fix && h('p', {}, e.fix), h('button', { class: 'go', onclick: () => { guest = null; join(code); } }, 'Try again'), reportButton(), h('button', { class: 'text', onclick: leave }, 'Back to the shelf')));
     }
   }
   function play(link) {
