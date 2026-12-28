@@ -1,7 +1,7 @@
 // Connection reports: what each attempt to link two phones did, in words short enough for a chat message.
 // Kept on the phone. A guest that fails also sends its report to the host through the matchmaking service.
 window.Log = (() => {
-  const VERSION = 3, KEEP = 4;
+  const VERSION = 5, KEEP = 4;
   const load = () => { try { return JSON.parse(localStorage.getItem('log')) || {}; } catch { return {}; } };
   const data = { tries: [], inbox: [], ...load() };
   // A page that was closed halfway leaves its attempt open.
@@ -13,7 +13,7 @@ window.Log = (() => {
   const ua = navigator.userAgent;
   {
     const os = ua.match(/Android (\d+)/), ios = ua.match(/(?:iPhone|CPU) OS (\d+[_\d]*)/);
-    phone.os = os ? 'Android' : ios ? `iOS ${ios[1].replace(/_/g, '.')}` : (ua.match(/Windows|Mac OS X|CrOS|Linux/) || [phone.os])[0];
+    phone.os = os ? (/Firefox/.test(ua) && os[1] > 10 ? os[0] : 'Android') : ios ? `iOS ${ios[1].replace(/_/g, '.')}` : (ua.match(/Windows|Mac OS X|CrOS|Linux/) || [phone.os])[0];
     const b = [['Samsung Internet', /SamsungBrowser\/([\d.]+)/], ['Edge', /EdgA?\/([\d.]+)/], ['Opera', /OPR\/([\d.]+)/], ['Firefox', /(?:Firefox|FxiOS)\/([\d.]+)/], ['Chrome', /(?:Chrome|CriOS)\/([\d.]+)/], ['Safari', /Version\/([\d.]+)/]].find(([, re]) => re.test(ua));
     if (b) phone.browser = `${b[0]} ${ua.match(b[1])[1].split('.')[0]}`;
     if (/; wv\)/.test(ua)) phone.browser += ' inside another app';
@@ -64,19 +64,29 @@ window.Log = (() => {
 
   // ---- what went wrong, and what to do about it ----
   // Android 17 keeps a browser off the local network, silently, until it has the Nearby devices permission.
-  const NEARBY = 'On every Android phone in the game, open Settings, Apps, Chrome (or the browser you use), Permissions, Nearby devices, and choose Allow. Then close and reopen this page. If that is not listed or does not help, the wifi may keep phones apart, so try a hotspot.';
+  // Chrome only asks Android for it after asking about the site, and any request to a wifi address makes it ask about the site.
+  // The address does not matter and nothing has to answer. Other browsers block the request or do not ask.
+  const canAsk = () => phone.android >= 17 && !!navigator.userAgentData;
+  const askNearby = () => { fetch('http://192.168.1.1/', { mode: 'no-cors', cache: 'no-store', targetAddressSpace: 'local', signal: AbortSignal.timeout(60000) }).catch(() => {}); };
+  const nearby = () => {
+    const who = phone.android >= 17 ? `This phone has Android ${phone.android}, which keeps browsers off the wifi until you allow it. Here,` :
+      phone.android ? `Android 17 keeps browsers off the wifi until you allow it. This phone has Android ${phone.android}, so check the other one:` : 'Android 17 keeps browsers off the wifi until you allow it. On each phone that has it,';
+    if (canAsk()) return `This phone has Android ${phone.android}, which keeps browsers off the wifi until you allow it. Press “Allow nearby devices”. If nothing asks you, open Settings, Apps, Chrome (or the browser you use), Permissions, Nearby devices, and choose Allow. If that does not help, the wifi may keep phones apart, so try a hotspot.`;
+    return `${who} open Settings, Apps, Chrome (or the browser you use), Permissions, Nearby devices, and choose Allow. Then close and reopen this page. If that does not help, the wifi may keep phones apart, so try a hotspot.`;
+  };
   function explain(t) {
     const say = (id, what, fix) => ({ id, what, fix });
     if (t.result === 'connected') return say('OK', 'Connected.', '');
     if (t.result === 'no-service') return say('NO-SERVICE', 'This phone could not reach the online join service.', 'Check its internet, or ask the host to use “Join without internet”.');
     if (t.result === 'no-room') return say('NO-ROOM', 'No game is open with that code.', 'Check the code, and that the host still has the game on screen.');
+    if (t.result === 'dropped') return say('SERVICE-DROPPED', 'The online join service hung up before the host could answer.', 'Try again, or ask the host to use “Join without internet”.');
     if (t.result === 'no-answer') return say('NO-ANSWER', 'The host’s phone did not answer.', 'Ask the host to keep the game on screen, then try again.');
     if (t.result === 'interrupted') return say('INTERRUPTED', 'The page was closed before the phones connected.', 'Try again.');
     if (t.answered || t.heard) return say('HALF-OPEN', 'The phones reached each other, but the connection did not finish.', 'Try again. If it repeats, turn off any VPN on both phones.');
     if (!t.mine.length) return say('NO-ADDRESS', 'The browser did not find a wifi network on this phone.', 'Join the same wifi or hotspot, then reload this page.');
     const a = nets(t.mine), b = nets(t.theirs);
     if (a.length && b.length && !a.some((n) => b.includes(n))) return say('OTHER-NETWORK', 'The phones seem to be on different networks.', 'Put both on the same wifi, turn off any VPN, then try again.');
-    return say('BLOCKED', 'The phones found each other, but nothing got through between them.', NEARBY);
+    return say('BLOCKED', 'The phones found each other, but nothing got through between them.', nearby());
   }
 
   // ---- the message people send ----
@@ -103,6 +113,6 @@ window.Log = (() => {
   }
   const clearInbox = () => { data.inbox = []; save(); };
 
-  const api = { ready, start: (...a) => new Try(...a), explain, own, report, receive, clearInbox, last: () => shown(1)[0], onchange: null };
+  const api = { ready, canAsk, askNearby, needsAsk: () => canAsk() && phone.local === 'prompt', start: (...a) => new Try(...a), explain, own, report, receive, clearInbox, last: () => shown(1)[0], onchange: null };
   return api;
 })();

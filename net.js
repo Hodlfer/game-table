@@ -97,6 +97,10 @@ window.Net = (() => {
   }
 
   // ---- matchmaking (PeerJS server protocol, used only as a mailbox) ----
+  // The public server hangs up on any message that is not shaped exactly like the PeerJS client's own.
+  const parcel = (type, sdp, id, metadata) => ({ sdp: { type, sdp }, type: 'data', connectionId: id,
+    ...(type === 'offer' && { label: id, reliable: true, serialization: 'raw', ...(metadata && { metadata }) }) });
+  const sdpIn = (m) => (typeof m.payload?.sdp?.sdp === 'string' ? m.payload.sdp.sdp : '');
   class Mailbox {
     constructor(id, token) { this.id = id; this.token = token; this.dead = false; this.wait = 1000; this.connect(); }
     connect() {
@@ -105,8 +109,9 @@ window.Net = (() => {
       let ws; try { ws = new WebSocket(`${cfg.broker}&${q}`); } catch { return this.onstate?.('down'); }
       this.ws = ws;
       ws.onmessage = (e) => {
+        if (this.ws !== ws) return;
         let m; try { m = JSON.parse(e.data); } catch { return; }
-        if (m.type === 'OPEN') { this.wait = 1000; this.up = true; this.onstate?.('up'); }
+        if (m.type === 'OPEN') { this.wait = 1000; this.up = true; this.held?.splice(0).forEach((s) => ws.send(s)); this.onstate?.('up'); }
         else if (m.type === 'ID-TAKEN') this.onstate?.('taken');
         else if (m.src || m.type === 'EXPIRE') this.onmail?.(m);
       };
@@ -122,7 +127,8 @@ window.Net = (() => {
       clearInterval(this.beat);
       this.beat = setInterval(() => ws.readyState === 1 && ws.send('{"type":"HEARTBEAT"}'), 5000);
     }
-    post(type, dst, payload) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify({ type, dst, payload })); }
+    // A message written while the line is down goes out when it is back.
+    post(type, dst, payload) { const s = JSON.stringify({ type, dst, payload }); this.up ? this.ws.send(s) : this.held = [...(this.held || []), s].slice(-8); }
     wake() { if (!this.dead && this.ws?.readyState > 1) { clearTimeout(this.retry); this.wait = 1000; this.connect(); } }
     close() { this.dead = true; clearTimeout(this.retry); clearInterval(this.beat); try { this.ws?.close(); } catch {} }
   }
@@ -131,56 +137,68 @@ window.Net = (() => {
   function hostRoom(code, token, { onlink, onstate }) {
     const box = new Mailbox(roomId(code), token);
     box.onstate = onstate;
+    const pending = new Map();
     box.onmail = async (m) => {
-      if (m.type === 'CANDIDATE' && m.payload?.report) return Log.receive(m.payload.from, m.payload.report);
-      if (m.type !== 'OFFER' || typeof m.payload?.sdp !== 'string') return;
+      const offer = m.type === 'OFFER' && sdpIn(m);
+      if (!offer) return;
+      // The same request again means our answer got lost, so the earlier attempt is void.
+      const id = m.payload.connectionId, old = pending.get(id);
+      if (old && !old.opened) { old.log.drop(); old.close(); }
+      const told = m.payload.metadata;
+      if (told?.report) Log.receive(told.from, told.report);
       const log = Log.start('host', 'code', code);
       log.note('request received');
       try {
-        const { link, sdp } = await makeAnswer(m.payload.sdp, true, log);
+        const { link, sdp } = await makeAnswer(offer, true, log);
+        pending.set(id, link);
         onlink(link);
-        log.note(box.up ? 'answer sent' : 'answer not sent, join service down');
-        box.post('ANSWER', m.src, { sdp });
-        setTimeout(() => link.opened || link.close(), 20000);
+        log.note(box.up ? 'answer sent' : 'answer waiting, join service down');
+        box.post('ANSWER', m.src, parcel('answer', sdp, id));
+        setTimeout(() => { pending.delete(id); if (!link.opened) link.close(); }, 20000);
       } catch (e) { log.note(`bad request: ${e.message}`); log.end('failed'); console.warn('Bad offer', e); }
     };
     return box;
   }
 
-  // `about` gives the phone's report, which goes to the host when a first try fails.
+  // `about` is this phone's report on an earlier failed try. It rides along with the next request, for the host to share.
   function joinRoom(code, about) {
     return new Promise((res, rej) => {
       const box = new Mailbox(`tablebox-g-${rand(16)}`, rand(12)), log = Log.start('guest', 'code', code);
-      let link, answered = false, done = false;
+      const id = `dc_${rand(12)}`;
+      let link, offer, sends = 0, asked = false, answered = false, done = false;
+      const ask = () => { if (!box.up) return; sends++; box.post('OFFER', roomId(code), parcel('offer', offer, id, about)); log.note('request sent'); };
       const stop = (result) => {
         if (done) return;
         done = true; clearTimeout(t);
         if (result) {
           log.end(result); link?.close();
           const e = Log.explain(log);
-          if (about && box.up && result !== 'no-room') box.post('CANDIDATE', roomId(code), { from: about.id, report: Log.own(about.name, 1) });
           rej(Object.assign(new Error(e.what), { fix: e.fix }));
         }
         box.close();
       };
-      const t = setTimeout(() => stop(answered ? 'failed' : link ? 'no-answer' : 'no-service'), 20000);
+      const t = setTimeout(() => stop(answered ? 'failed' : !link ? 'no-service' : box.drops ? 'dropped' : 'no-answer'), 20000);
       box.onstate = async (s) => {
         if (done) return;
-        if (s === 'down') log.note(`join service down (${box.why ?? 'blocked'})`);
-        if (s !== 'up' || link) return;
+        if (s === 'down') { if (offer) box.drops = (box.drops || 0) + 1; log.note(`join service down (${box.why ?? 'blocked'})`); }
+        if (s !== 'up') return;
         log.note('join service ready');
+        // Dropped before the answer came: ask once more on the new line.
+        if (offer && !answered && sends < 2) ask();
+        if (link || asked) return;
+        asked = true;
         const o = await makeOffer(true, log);
         link = o.link;
         if (done) return link.close();
         link.onopen = () => { stop(); res(link); };
         link.onclose = () => stop('failed');
-        box.post('OFFER', roomId(code), { sdp: o.sdp }); log.note('request sent');
+        offer = o.sdp; ask();
       };
       box.onmail = (m) => {
         if (m.type === 'EXPIRE') { if (!answered) stop('no-room'); }
-        else if (m.type === 'ANSWER' && link && !answered && typeof m.payload?.sdp === 'string') {
+        else if (m.type === 'ANSWER' && link && !answered && sdpIn(m)) {
           answered = true; log.note('host answered');
-          link.pc.setRemoteDescription({ type: 'answer', sdp: m.payload.sdp }).catch((e) => { log.note(`bad answer: ${e.message}`); stop('failed'); });
+          link.pc.setRemoteDescription({ type: 'answer', sdp: sdpIn(m) }).catch((e) => { log.note(`bad answer: ${e.message}`); stop('failed'); });
         }
       };
     });
@@ -208,12 +226,14 @@ window.Net = (() => {
       ...cands.split(',').map((c, i) => { const k = c.lastIndexOf('_'); return `a=candidate:${i + 1} 1 udp ${2113937151 - i} ${c.slice(0, k)} ${c.slice(k + 1)} typ host`; }),
       ''].join('\r\n');
   }
+  // The host starts the encryption, since it is the last to be ready: it may scan the reply a minute after it was made.
+  // If the guest started, its first tries would go unheard and the next ones come ever more slowly.
   async function offlineOffer() {
     const log = Log.start('host', 'QR');
     try {
       const { link, sdp } = await makeOffer(false, log);
       return { link, code: shrink(sdp), cancel() { log.drop(); link.close(); }, async accept(ans) {
-        await link.pc.setRemoteDescription({ type: 'answer', sdp: grow(ans, 'active') });
+        await link.pc.setRemoteDescription({ type: 'answer', sdp: grow(ans, 'passive') });
         log.note('reply scanned');
         setTimeout(() => link.opened || link.close(), 25000);
       } };
@@ -223,7 +243,7 @@ window.Net = (() => {
     const log = Log.start('guest', 'QR');
     log.note('code scanned');
     try {
-      const { link, sdp } = await makeAnswer(grow(code, 'actpass'), false, log);
+      const { link, sdp } = await makeAnswer(grow(code, 'active'), false, log);
       return { link, code: shrink(sdp) };
     } catch (e) { log.note(e.message); log.end('failed'); throw e; }
   }

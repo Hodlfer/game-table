@@ -46,6 +46,24 @@
     try { await navigator.share({ text }); } catch (e) { if (e.name !== 'AbortError') copy(text); }
   }
   const reportButton = () => h('button', { type: 'button', onclick: sendReport }, 'Send connection report');
+  // Android 17: get the wifi permission before the first game instead of failing in the middle of it.
+  const nearbyScreen = (next) => {
+    session.set('nearby', '1');
+    const page = h('div', { class: 'page' }, h('h1', {}, 'Allow nearby devices'),
+      h('p', {}, 'Android keeps this page off the wifi until you allow it. Without that, the other phones cannot reach this one.'),
+      h('p', {}, 'Press Continue, then Allow each time you are asked.'),
+      h('button', { class: 'go', onclick: () => {
+        Log.askNearby();
+        page.replaceChildren(h('h1', {}, 'Allow nearby devices'), h('p', {}, 'Press Allow each time you are asked. There may be two questions, one from the browser and one from Android.'),
+          h('p', {}, 'Nothing asked? Open Settings, Apps, Chrome (or the browser you use), Permissions, Nearby devices, and choose Allow.'), h('button', { class: 'go', onclick: next }, 'Done'));
+      } }, 'Continue'), h('button', { class: 'text', onclick: next }, 'Skip'));
+    show(page);
+  };
+  async function nearbyFirst(next) {
+    await Log.ready;
+    if (!PREVIEW && Log.needsAsk() && !session.get('nearby')) nearbyScreen(next); else next();
+  }
+  const nearbyButton = (t, next) => Log.canAsk() && t && Log.explain(t).id === 'BLOCKED' && h('button', { type: 'button', class: 'go', onclick: () => nearbyScreen(next) }, 'Allow nearby devices');
   function reportScreen() {
     const d = dialog(h('h2', {}, 'Connection report'), h('p', {}, 'It has your name here, phone model, browser and wifi address. It has nothing from your games.'),
       h('pre', { class: 'report' }, Log.report(me.name)), h('button', { class: 'go', onclick: sendReport }, 'Send'), h('button', { onclick: () => d.close() }, 'Close'));
@@ -139,8 +157,9 @@
       onlink: addLink,
       onstate: (s) => { if (host) { host.net = s; paintNet(); } },
     });
-    if (save) return startHost();
-    if (!me.name) askName(lobby); else lobby();
+    const mine = host, go = (f) => nearbyFirst(() => host === mine && f());
+    if (save) return go(startHost);
+    if (!me.name) askName(() => go(lobby)); else go(lobby);
   }
   function askName(next, label = 'Continue') {
     const input = h('input', { id: 'name', maxlength: 20, autocomplete: 'nickname', value: me.name });
@@ -160,7 +179,7 @@
     const t = Log.last();
     if (!host || !t || t.role !== 'host' || t.at < host.since || !t.result || t.result === 'connected') return [];
     const e = Log.explain(t);
-    return [h('b', {}, 'A phone tried to join but could not connect.'), h('p', {}, `${e.what} ${e.fix}`), reportButton()];
+    return [h('b', {}, 'A phone tried to join but could not connect.'), h('p', {}, `${e.what} ${e.fix}`), !host.started && nearbyButton(t, lobby), reportButton()].filter(Boolean);
   }
   Log.onchange = () => document.getElementById('trouble')?.replaceChildren(...trouble());
 
@@ -351,7 +370,7 @@
       const { link, code: ans } = await Net.offlineAnswer(code);
       guest = { offline: true };
       link.onopen = () => play(link);
-      link.onclose = () => { if (guest && !guest.link) { const e = Log.explain(link.log); page.querySelector('.qr')?.remove(); wait.textContent = `${e.what} ${e.fix} Then ask the host for a new code.`; wait.after(reportButton()); } };
+      link.onclose = () => { if (guest && !guest.link) { const e = Log.explain(link.log); page.querySelector('.qr')?.remove(); wait.textContent = `${e.what} ${e.fix} Then ask the host for a new code.`; wait.after(...[nearbyButton(link.log, leave), reportButton()].filter(Boolean)); } };
       wait.textContent = 'The host points their phone at this code. The game opens by itself.';
       if (!link.closed) wait.after(qr(ans), h('button', { onclick: () => copy(ans) }, 'Copy the code instead'));
     } catch (e) { wait.textContent = `${e.message} Ask the host for a new code.`; wait.after(reportButton()); }
@@ -361,24 +380,26 @@
   function joinScreen(code = '') {
     const input = h('input', { id: 'code', maxlength: 5, value: code, autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false', style: 'text-transform:uppercase;letter-spacing:.12em' });
     const name = h('input', { id: 'name', maxlength: 20, value: me.name, autocomplete: 'nickname' });
-    show(h('form', { class: 'page', onsubmit: (e) => { e.preventDefault(); const c = input.value.trim().toLowerCase(), n = name.value.trim(); if (!n) return name.focus(); if (c.length !== 5) { toast('The join code has 5 characters.'); return input.focus(); } me.name = n; local.set('me', me); join(c); } },
+    show(h('form', { class: 'page', onsubmit: (e) => { e.preventDefault(); const c = input.value.trim().toLowerCase(), n = name.value.trim(); if (!n) return name.focus(); if (c.length !== 5) { toast('The join code has 5 characters.'); return input.focus(); } me.name = n; local.set('me', me); nearbyFirst(() => join(c)); } },
       h('h1', {}, 'Join a game'), h('p', {}, 'Scan the host’s code with your camera, or type it here.'),
       h('label', { for: 'name' }, 'Your name', name), h('label', { for: 'code' }, 'Join code', input),
       h('button', { class: 'go' }, 'Join'), h('button', { type: 'button', class: 'text', onclick: leave }, 'Back')));
   }
   const waiting = (title, text) => show(h('div', { class: 'page' }, h('h1', {}, title), h('p', { role: 'status' }, text), h('button', { class: 'text', onclick: leave }, 'Leave')));
+  let failed = ''; // this phone's report on its last failed try
   async function join(code, again = 0) {
     const mine = guest = guest?.code === code ? guest : { code };
     if (!location.hash) try { history.replaceState(null, '', `${base()}#j-${code}`); } catch {}
     if (!again) waiting('Joining…', 'If your browser asks to reach devices on your local network, choose Allow.');
     try {
-      const link = await Net.joinRoom(code, !again && { id: me.token.slice(0, 6), name: me.name });
+      const link = await Net.joinRoom(code, failed && { from: me.token.slice(0, 6), report: failed });
       if (guest !== mine) return link.close();
-      play(link);
+      failed = ''; play(link);
     } catch (e) {
       if (guest !== mine) return;
       if (again && again < 40) return setTimeout(() => guest === mine && join(code, again + 1), Math.min(1000 * again, 8000));
-      show(h('div', { class: 'page' }, h('h1', {}, 'Could not join'), h('p', {}, e.message), e.fix && h('p', {}, e.fix), h('button', { class: 'go', onclick: () => { guest = null; join(code); } }, 'Try again'), reportButton(), h('button', { class: 'text', onclick: leave }, 'Back to the shelf')));
+      failed = Log.own(me.name, 1).slice(0, 1500);
+      show(h('div', { class: 'page' }, h('h1', {}, 'Could not join'), h('p', {}, e.message), e.fix && h('p', {}, e.fix), nearbyButton(Log.last(), () => { guest = null; join(code); }), h('button', { class: Log.canAsk() ? '' : 'go', onclick: () => { guest = null; join(code); } }, 'Try again'), reportButton(), h('button', { class: 'text', onclick: leave }, 'Back to the shelf')));
     }
   }
   function play(link) {
@@ -469,8 +490,9 @@
     }
     const m = location.hash.match(/^#([jo])-(.+)$/);
     if (!m || PREVIEW) return shelf();
-    if (m[1] === 'j') return me.name ? join(m[2].toLowerCase()) : joinScreen(m[2]);
-    me.name ? offlineGuest(decodeURIComponent(m[2])) : askName(() => offlineGuest(decodeURIComponent(m[2])));
+    if (m[1] === 'j') return me.name ? nearbyFirst(() => join(m[2].toLowerCase())) : joinScreen(m[2]);
+    const reply = () => nearbyFirst(() => offlineGuest(decodeURIComponent(m[2])));
+    me.name ? reply() : askName(reply);
   }
   addEventListener('hashchange', () => { if (location.hash && !host && !guest) route(); });
   if (PREVIEW) {
