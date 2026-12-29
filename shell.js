@@ -15,6 +15,8 @@
   let host = null, guest = null;
 
   // ---- small helpers ----
+  // The words fit what the page is open on: a phone, or something with a mouse and a wider screen.
+  const HERE = matchMedia('(pointer:fine) and (min-width:700px)').matches ? 'computer' : 'phone';
   const h = (tag, props = {}, ...kids) => {
     const el = document.createElement(tag);
     for (const [k, v] of Object.entries(props || {})) {
@@ -31,7 +33,7 @@
   let toastT;
   const toast = (t) => { const el = document.getElementById('toast'); el.textContent = t; el.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('on'), 4000); };
   const dialog = (...kids) => {
-    const d = h('dialog', { onclose: () => d.remove() }, h('div', {}, ...kids));
+    const d = h('dialog', { onclose: () => { d.remove(); toGame(); } }, h('div', {}, ...kids));
     document.body.append(d); d.showModal(); return d;
   };
   const qr = (text) => {
@@ -42,6 +44,8 @@
     const d = dialog(h('h2', {}, title), [].concat(text).filter(Boolean).map((t) => h('p', {}, t)),
       h('button', { class: 'go', onclick: () => { d.close(); go(); } }, yes), h('button', { onclick: () => d.close() }, no));
   };
+  // Keys go to the game whenever nothing of the app is in front of it.
+  const toGame = () => { const f = document.querySelector('.table iframe'); if (f && !f.inert && !document.querySelector('dialog[open]')) f.focus(); };
   const base = () => location.href.split('#')[0];
   // Opens the phone's own share sheet, so a report goes out by chat in two taps.
   async function sendReport() {
@@ -89,12 +93,12 @@
     camps.sort((a, b) => b.at - a.at);
     const lines = (list, p) => list.map((c) => campaignLine(c, p, sits.find((s) => s.campaign === c.id)));
     const lost = camps.filter((c) => !mine.some((p) => p.meta.id === c.game));
-    show(h('div', { class: 'page' },
-      h('h1', {}, PREVIEW ? 'Try it on this phone' : 'Game table'),
+    show(h('div', { class: 'page wide' },
+      h('h1', {}, PREVIEW ? `Try it on this ${HERE}` : 'Game table'),
       !PREVIEW && h('div', { class: 'row' }, h('button', { class: mine.length ? '' : 'go', onclick: () => joinScreen() }, 'Join a game'), mine.length ? add() : null),
       mine.length ? h('div', { class: 'shelf' }, mine.map((p) => (p.meta.campaign ? campaignBox(p, lines(camps.filter((c) => c.game === p.meta.id), p)) : box(p, saves.find((s) => s.game === p.meta.id))))) :
-        h('div', { class: 'empty' }, h('h2', {}, 'No games on this phone yet'), h('p', {}, 'Download a .bgame pack from your collection, then add it here. It stays on this phone.'), add()),
-      lost.length ? h('section', { class: 'panel' }, h('h2', {}, 'Campaigns without their game'), h('p', {}, 'Add the game pack to play them on this phone.'), h('ul', { class: 'camps' }, lines(lost))) : null,
+        h('div', { class: 'empty' }, h('h2', {}, `No games on this ${HERE} yet`), h('p', {}, `Download a .bgame pack from your collection, then add it here${HERE === 'phone' ? '' : ' or drop it on this page'}. It stays on this ${HERE}.`), add()),
+      lost.length ? h('section', { class: 'panel' }, h('h2', {}, 'Campaigns without their game'), h('p', {}, `Add the game pack to play them on this ${HERE}.`), h('ul', { class: 'camps' }, lines(lost))) : null,
       !PREVIEW && h('button', { class: 'text', onclick: reportScreen }, 'Phones not connecting? Open the report'),
       !PREVIEW && h('p', { class: 'off', style: 'text-align:center' }, `Version ${Log.version}`)));
   }
@@ -113,7 +117,7 @@
             h('button', { class: 'go', onclick: () => { d.close(); openHost(p); } }, 'Start a new game'), h('button', { onclick: () => d.close() }, 'Keep the saved game'));
         } }, save ? 'New game' : 'Host a game'),
         !PREVIEW && h('button', { class: 'text', onclick: () => {
-          const d = dialog(h('h2', {}, `Remove ${p.meta.title}?`), h('p', {}, 'This removes the pack and its saved game from this phone. You can add the pack again later.'),
+          const d = dialog(h('h2', {}, `Remove ${p.meta.title}?`), h('p', {}, `This removes the pack and its saved game from this ${HERE}. You can add the pack again later.`),
             h('button', { class: 'go', onclick: async () => { d.close(); await Store.del('packs', p.meta.id); await Store.del('saves', p.meta.id); shelf(); } }, 'Remove'), h('button', { onclick: () => d.close() }, 'Keep it'));
         } }, 'Remove')));
   }
@@ -128,7 +132,7 @@
       await Store.put('packs', pack.meta.id, { meta: pack.meta, blob, cover: pack.meta.cover ? new Blob([await pack.files[pack.meta.cover].arrayBuffer()], { type: pack.files[pack.meta.cover].type }) : null });
       navigator.storage?.persist?.();
       toast(`${pack.meta.title} is on your shelf`); shelf();
-    } catch (e) { toast(e.name === 'QuotaExceededError' ? 'This phone is out of storage space.' : e.message); }
+    } catch (e) { toast(e.name === 'QuotaExceededError' ? `This ${HERE} is out of storage space.` : e.message); }
   }
 
   // ---- campaigns on the shelf ----
@@ -141,7 +145,7 @@
     return h('article', { class: 'box' }, boxTop(p), lines.length ? h('ul', { class: 'camps' }, lines) : null,
       h('div', { class: 'row' }, h('button', { class: lines.length ? '' : 'go', onclick: () => newCampaign(p) }, 'Start a new campaign'),
         !PREVIEW && h('label', { class: 'file' }, 'Bring in a copy', h('input', { type: 'file', hidden: true, onchange: (e) => e.target.files[0] && importFile(e.target.files[0]) })),
-        !PREVIEW && h('button', { class: 'text', onclick: () => confirm(`Remove ${p.meta.title}?`, `This removes the game pack.${lines.length ? ' Your campaigns stay on this phone, and you can go on once you add the pack again.' : ''}`, 'Remove', async () => { await Store.del('packs', p.meta.id); shelf(); }, 'Keep it') }, 'Remove')));
+        !PREVIEW && h('button', { class: 'text', onclick: () => confirm(`Remove ${p.meta.title}?`, `This removes the game pack.${lines.length ? ` Your campaigns stay on this ${HERE}, and you can go on once you add the pack again.` : ''}`, 'Remove', async () => { await Store.del('packs', p.meta.id); shelf(); }, 'Keep it') }, 'Remove')));
   }
   function campaignLine(c, p, sit) {
     return h('li', {}, h('h3', {}, c.name), h('p', {}, c.over ? `Finished. ${c.over}` : live(c, sit) ? `${c.title}. Game in progress.` : c.title),
@@ -159,22 +163,22 @@
           confirm(`Go back to ${to}?`, ['The campaign goes on from there. Where you are now stays in the history, so you can return to it.', lost], 'Go back', () => keepCampaign(Campaign.rewind(c, e.snap)));
         } }, `Go back to ${Campaign.after(c.snaps[e.snap].played)}`)))) : h('p', {}, 'No game finished yet.'),
       h('button', { class: 'go', onclick: () => d.close() }, 'Close'),
-      h('button', { class: 'text', onclick: () => { d.close(); confirm(`Delete “${c.name}”?`, ['This deletes the whole campaign and its history from this phone. Save a copy first if you may want it back.', lost], 'Delete it', async () => { await Store.del('campaigns', c.id); await Store.del('sittings', c.id); shelf(); }, 'Keep it'); } }, 'Delete this campaign'));
+      h('button', { class: 'text', onclick: () => { d.close(); confirm(`Delete “${c.name}”?`, [`This deletes the whole campaign and its history from this ${HERE}. Save a copy first if you may want it back.`, lost], 'Delete it', async () => { await Store.del('campaigns', c.id); await Store.del('sittings', c.id); shelf(); }, 'Keep it'); } }, 'Delete this campaign'));
   }
   async function keepCampaign(c, text) {
-    try { await Store.put('campaigns', c.id, c); if (text) toast(text); } catch { toast('This phone could not save the campaign.'); }
+    try { await Store.put('campaigns', c.id, c); if (text) toast(text); } catch { toast(`This ${HERE} could not save the campaign.`); }
     shelf();
   }
   async function continueCampaign(p, c, sit) {
     if (c.schema > p.meta.schema) {
-      const d = dialog(h('h2', {}, 'This campaign needs a newer game pack'), h('p', {}, `“${c.name}” was last played with version ${c.pack} of ${p.meta.title}. This phone has version ${p.meta.version}. Add the newer pack, then continue. The campaign has not been changed.`), h('button', { class: 'go', onclick: () => d.close() }, 'Close'));
+      const d = dialog(h('h2', {}, 'This campaign needs a newer game pack'), h('p', {}, `“${c.name}” was last played with version ${c.pack} of ${p.meta.title}. This ${HERE} has version ${p.meta.version}. Add the newer pack, then continue. The campaign has not been changed.`), h('button', { class: 'go', onclick: () => d.close() }, 'Close'));
       return;
     }
     if (!live(c, sit)) return openHost(p, null, { rec: c, last: sit });
     if (sit.schema === p.meta.schema) return openHost(p, sit, { rec: c });
     confirm('The game pack was updated', `Game ${c.played + 1} was started with the old pack and cannot go on with this one. You can play it again from its start. The campaign itself is safe.`, `Play game ${c.played + 1} again`, async () => {
       const rec = Campaign.note(c, `Game ${c.played + 1} started again after an update`);
-      try { await Store.put('campaigns', rec.id, rec); await Store.put('sittings', rec.id, { ...sit, done: true }); } catch { return toast('This phone could not save the campaign.'); }
+      try { await Store.put('campaigns', rec.id, rec); await Store.put('sittings', rec.id, { ...sit, done: true }); } catch { return toast(`This ${HERE} could not save the campaign.`); }
       openHost(p, null, { rec, last: sit });
     });
   }
@@ -196,22 +200,22 @@
     if (navigator.canShare?.({ files: [file] })) try { return await navigator.share({ files: [file] }); } catch (e) { if (e.name === 'AbortError') return; }
     const a = h('a', { href: URL.createObjectURL(file), download: file.name });
     document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    toast('The copy is in this phone’s downloads.');
+    toast(`The copy is in this ${HERE}’s downloads.`);
   }
   async function importCopy(file) {
     let copy, mine, sit;
     try { copy = Campaign.decode(await file.text()); [mine, sit] = await Promise.all([Store.get('campaigns', copy.id), Store.get('sittings', copy.id)]); } catch (e) { return toast(e.message); }
-    const how = mine ? Campaign.compare(mine, copy) : 'new', put = () => keepCampaign(copy, `“${copy.name}” is on this phone.`);
+    const how = mine ? Campaign.compare(mine, copy) : 'new', put = () => keepCampaign(copy, `“${copy.name}” is on this ${HERE}.`);
     if (how === 'new') return put();
     if (how === 'same') return toast(`“${mine.name}” is already here, at the same point.`);
     const by = copy.played - mine.played, games = (n) => `${n} ${n === 1 ? 'game' : 'games'}`;
     const line = (who, c) => h('p', {}, h('b', {}, who), h('br'), `${c.over || c.title}, ${games(c.played)} finished, last changed ${day(c.at)}`);
-    const d = dialog(h('h2', {}, `“${mine.name}” is already on this phone`), line('On this phone', mine), line('In the copy', copy),
-      h('p', {}, by > 0 ? `The copy is further along, by ${games(by)}.` : by < 0 ? `This phone is further along, by ${games(-by)}.` : 'Both have finished the same number of games.',
-        how === 'split' && ' They were played separately, so each has games that the other does not.', how === 'older' && ' The copy is an earlier point of the campaign on this phone.'),
-      live(mine, sit) && h('p', {}, 'If you replace it, the game in progress on this phone will be lost.'),
+    const d = dialog(h('h2', {}, `“${mine.name}” is already on this ${HERE}`), line(`On this ${HERE}`, mine), line('In the copy', copy),
+      h('p', {}, by > 0 ? `The copy is further along, by ${games(by)}.` : by < 0 ? `This ${HERE} is further along, by ${games(-by)}.` : 'Both have finished the same number of games.',
+        how === 'split' && ' They were played separately, so each has games that the other does not.', how === 'older' && ` The copy is an earlier point of the campaign on this ${HERE}.`),
+      live(mine, sit) && h('p', {}, `If you replace it, the game in progress on this ${HERE} will be lost.`),
       h('button', { class: how === 'newer' ? 'go' : '', onclick: () => { d.close(); put(); } }, 'Replace with the copy'),
-      h('button', { class: how === 'newer' ? '' : 'go', onclick: () => d.close() }, 'Keep what is on this phone'));
+      h('button', { class: how === 'newer' ? '' : 'go', onclick: () => d.close() }, `Keep what is on this ${HERE}`));
   }
   // A guest's phone keeps a copy too, without questions, as long as that cannot undo anything of its own.
   async function keepGuestCopy(link, m) {
@@ -220,8 +224,8 @@
       const how = mine ? Campaign.compare(mine, copy) : 'new';
       if (how === 'new' || (how === 'newer' && !live(mine, sit))) {
         await Store.put('campaigns', copy.id, copy); navigator.storage?.persist?.();
-        if (m.fresh) toast(`A copy of “${copy.name}” is saved on this phone too.`);
-      } else if (how !== 'same') return m.fresh && toast(`This phone has its own version of “${copy.name}”, so it did not keep this one.`);
+        if (m.fresh) toast(`A copy of “${copy.name}” is saved on this ${HERE} too.`);
+      } else if (how !== 'same') return m.fresh && toast(`This ${HERE} has its own version of “${copy.name}”, so it did not keep this one.`);
       link.send({ t: 'kept', head: Campaign.head(copy) });
     } catch (e) { console.warn('Campaign copy not kept', e); }
   }
@@ -238,6 +242,7 @@
       if (e.data.t === 'boot') el.contentWindow.postMessage({ t: 'init', files: pack.files }, '*');
       else if (e.data.t === 'ready') { f.live = true; f.rules = e.data.rules; waiting.splice(0).forEach(f.send); }
       else if (e.data.t === 'crash') { console.error(e.data.text); toast(`Game error: ${e.data.text}`); }
+      else if (e.data.t === 'key') press(e.data.key);
       else if (e.data.t === 'rules') f.onrules?.(e.data.html);
       else onmsg(e.data);
     };
@@ -246,8 +251,9 @@
     return f;
   }
   function tableScreen(frame, title) {
-    const status = h('b', {}, title), pass = h('button', { class: 'go', hidden: true }, 'Pass the phone');
+    const status = h('b', {}, title), pass = h('button', { class: 'go', hidden: true }, `Pass the ${HERE}`);
     const stage = h('div', { class: 'stage' }, frame.el);
+    frame.el.addEventListener('load', toGame);
     const bar = h('div', { class: 'bar' }, status, pass, h('button', { onclick: menu }, 'Menu'));
     show(h('div', { class: 'table' }, bar, stage));
     awake(); guard();
@@ -332,24 +338,24 @@
     const { min, max } = host.pack.meta.players, n = host.seats.length, k = host.camp;
     const away = k && host.seats.filter((s) => !s.local && !s.link?.opened).map((s) => s.name);
     const start = h('button', { class: 'go', disabled: n < min || !!away?.length, onclick: () => startHost() }, away?.length ? `Waiting for ${away.join(', ')}` : n < min ? `Waiting for ${min - n} more` : `Start with ${n} ${n === 1 ? 'player' : 'players'}`);
-    show(h('div', { class: 'page' }, h('h1', {}, host.pack.meta.title),
+    show(h('div', { class: 'page wide lobby' }, h('h1', {}, host.pack.meta.title),
       k && h('p', {}, h('b', {}, k.rec?.name || k.name), h('br'), k.rec ? k.rec.title : 'A new campaign'),
       !PREVIEW && h('section', { class: 'panel' }, h('h2', {}, 'Scan to join'), h('p', {}, 'Friends in the room point their camera here.'), ...invite()),
       h('section', { class: 'panel' }, h('h2', {}, 'Players'), seatList(false),
         away?.length ? h('p', {}, 'Someone not playing today? Remove them. They can come back next game.') : null,
-        n < max && h('button', { onclick: addLocal }, 'Add a player on this phone'),
+        n < max && h('button', { onclick: addLocal }, `Add a player on this ${HERE}`),
         !k?.rec && (host.pack.meta.options || []).map((o) => h('label', {}, o.label, h('select', { onchange: (e) => { host.options[o.id] = e.target.value; } }, o.choices.map((c) => h('option', { value: c.id, selected: host.options[o.id] === c.id }, c.label)))))),
       start, h('button', { class: 'text', onclick: leave }, 'Back to the shelf')));
   }
   function seatList(started) {
     return h('ul', { class: 'seats' }, host.seats.map((s, i) => h('li', {}, h('span', { class: 'dot', style: `background:${COLORS[i]}` }), h('span', {}, s.name),
-      s.local ? h('span', { class: 'off' }, 'This phone') : !s.link?.opened && h('span', { class: 'off' }, host.camp && !started ? 'Not here yet' : s.id ? 'Disconnected' : 'Open seat'),
+      s.local ? h('span', { class: 'off' }, `This ${HERE}`) : !s.link?.opened && h('span', { class: 'off' }, host.camp && !started ? 'Not here yet' : s.id ? 'Disconnected' : 'Open seat'),
       !started && i > 0 && h('button', { class: 'text', onclick: () => { host.seats.splice(i, 1); s.link?.send({ t: 'bye', text: 'The host removed you from the game.' }); setTimeout(() => s.link?.close(), 300); changed(); } }, 'Remove'),
       started && !s.local && s.id && !s.link?.opened && h('button', { class: 'text', onclick: (e) => { s.id = null; persist(); e.target.closest('dialog').close(); toast(`The next person to join takes over from ${s.name}.`); } }, 'Free the seat'))));
   }
   function addLocal() {
     const input = h('input', { id: 'pname', maxlength: 20 });
-    const d = dialog(h('h2', {}, 'Who else is on this phone?'), h('form', { style: 'display:grid;gap:14px', onsubmit: (e) => { e.preventDefault(); const n = input.value.trim(); if (!n) return; d.close(); if (host.seats.length < host.pack.meta.players.max) host.seats.push({ id: Net.rand(20), name: n, local: true }); changed(); } },
+    const d = dialog(h('h2', {}, `Who else is on this ${HERE}?`), h('form', { style: 'display:grid;gap:14px', onsubmit: (e) => { e.preventDefault(); const n = input.value.trim(); if (!n) return; d.close(); if (host.seats.length < host.pack.meta.players.max) host.seats.push({ id: Net.rand(20), name: n, local: true }); changed(); } },
       h('label', { for: 'pname' }, 'Name', input), h('button', { class: 'go' }, 'Add player')));
     input.focus();
   }
@@ -424,7 +430,7 @@
     else if (m.t === 'refused') { const s = host.seats[m.seat]; s?.local ? host.frame.send({ t: 'toast', text: m.text }) : s?.link?.send({ t: 'refused', text: m.text }); }
   }
   // ---- between two games of a campaign ----
-  const writeCampaign = () => { const k = host.camp, rec = k.rec; return writes = writes.then(() => Store.put('campaigns', rec.id, rec)).then(() => { k.saved = true; }, () => { k.saved = false; toast('This phone could not save the campaign.'); }); };
+  const writeCampaign = () => { const k = host.camp, rec = k.rec; return writes = writes.then(() => Store.put('campaigns', rec.id, rec)).then(() => { k.saved = true; }, () => { k.saved = false; toast(`This ${HERE} could not save the campaign.`); }); };
   // The one moment a campaign changes. If the write fails, the finished sitting stays as it was and can be finished again.
   async function finishGame(m) {
     const mine = host, k = host.camp, { meta } = host.pack;
@@ -443,7 +449,7 @@
   function nextDialog() {
     const { rec, saved } = host.camp, others = host.seats.filter((s) => s.link && s.link.kept === Campaign.head(rec)).map((s) => s.name);
     const d = dialog(h('h2', {}, rec.name), h('p', {}, rec.over ? `The campaign is finished. ${rec.over}` : `Game ${rec.played} is finished. Next: ${rec.title}.`),
-      h('p', {}, saved ? `The campaign is saved on this phone${others.length ? `, with a copy on the phone of ${others.join(' and ')}` : ''}.` : 'This phone could not save the campaign. Save a copy now, or the last game is lost.'),
+      h('p', {}, saved ? `The campaign is saved on this ${HERE}${others.length ? `, with a copy on the phone of ${others.join(' and ')}` : ''}.` : `This ${HERE} could not save the campaign. Save a copy now, or the last game is lost.`),
       !rec.over && h('button', { class: 'go', onclick: () => { d.close(); toLobby(); } }, 'Play the next game'),
       h('button', { onclick: () => saveCopy(rec) }, 'Save a copy'), h('button', { onclick: () => d.close() }, 'Back to the table'));
   }
@@ -479,7 +485,8 @@
   const LINGER = 1500; // time to see what your move did before your hand is covered
   const locals = () => host.seats.flatMap((s, i) => (s.local ? [i] : []));
   const shared = () => locals().length > 1;
-  const uncover = () => document.querySelectorAll('.cover').forEach((c) => c.remove());
+  // Under the cover the last hand is still drawn, so no key may reach it.
+  const uncover = () => { document.querySelectorAll('.cover').forEach((c) => c.remove()); if (host?.frame) { host.frame.el.inert = false; toGame(); } };
   function pushShared(list) {
     const { status, pass } = host.ui, { active, over } = host, next = locals().find((i) => active.includes(i));
     if (over && host.shown === null) return reveal(host.last);
@@ -507,11 +514,11 @@
   }
   let reveals = 0;
   function cover(list, next) {
-    uncover();
+    uncover(); host.frame.el.inert = true;
     const as = (i, go) => h('button', { class: go ? 'go' : '', onclick: () => reveal(i) }, `I’m ${list[i].name}`);
     const rest = locals().filter((i) => i !== next);
     host.ui.stage.append(h('div', { class: 'cover' },
-      h('h1', {}, next === undefined ? turnText(list, host.active, null, -1) : `Pass the phone to ${list[next].name}`),
+      h('h1', {}, next === undefined ? turnText(list, host.active, null, -1) : `Pass the ${HERE} to ${list[next].name}`),
       next !== undefined && as(next, true),
       h('p', {}, next === undefined ? 'Hands are hidden. Look at yours while you wait:' : 'Or look at your own hand:'),
       h('div', { class: 'row' }, rest.map((i) => as(i)))));
@@ -525,7 +532,7 @@
   function persist() {
     if (!host?.started || !host.state || (host.camp?.done && !host.camp.saved)) return;
     const rec = record(), [store, key] = host.camp ? ['sittings', rec.campaign] : ['saves', rec.game];
-    writes = writes.then(() => Store.put(store, key, rec)).catch(() => toast('This phone could not save the game.'));
+    writes = writes.then(() => Store.put(store, key, rec)).catch(() => toast(`This ${HERE} could not save the game.`));
   }
 
   // ---- joining without internet ----
@@ -547,7 +554,7 @@
     const video = h('video', { playsinline: true, muted: true, autoplay: true });
     const paste = h('textarea', { rows: 3, 'aria-label': 'Reply code' });
     const typed = [h('label', {}, 'Paste their reply code', paste), h('button', { onclick: () => use(paste.value) }, 'Connect')];
-    body.append(h('p', {}, '1. Your friend scans this with their camera.'), qr(`${base()}#o-${off.code}`), h('p', {}, '2. Their phone shows a reply code. Point this phone at it.'),
+    body.append(h('p', {}, '1. Your friend scans this with their camera.'), qr(`${base()}#o-${off.code}`), h('p', {}, `2. Their phone shows a reply code. Point this ${HERE} at it.`),
       stream ? video : h('p', {}, 'The camera is off for this page. Allow it in the browser settings, or paste the code.'),
       h('details', {}, h('summary', {}, 'No camera? Paste the codes instead'), h('div', { style: 'display:grid;gap:12px;margin-top:12px' }, h('button', { onclick: () => copy(`${base()}#o-${off.code}`) }, 'Copy my code'), ...typed)),
       h('button', { onclick: () => d.close() }, 'Cancel'));
@@ -672,16 +679,64 @@
     g.frame.send({ ...m, t: 'show' });
   }
 
+  // ---- mouse and keyboard ----
+  // The game's frame sends the keys that are the app's. The page hears them itself when the frame does not have the focus.
+  const playing = () => !!(host?.started || guest?.playing) && !!document.querySelector('.table');
+  function undo() {
+    if (!host?.history.length) return host && toast('There is nothing to undo.');
+    host.undoing = true; host.state = host.history.pop(); host.frame.send({ t: 'restore', state: host.state }); toast('Took back the last move');
+  }
+  const canFull = document.fullscreenEnabled;
+  const full = () => { if (canFull) document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}); };
+  function press(k) {
+    if (!playing() || document.querySelector('dialog[open]')) return;
+    if (k === 'menu') menu(); else if (k === 'undo') undo(); else if (k === 'full') full(); else if (k === 'help') keysDialog(); else if (k === 'rules' && hasRules(host || guest)) rulesDialog(host || guest);
+  }
+  function keysDialog() {
+    const line = (k, t) => [h('dt', {}, k), h('dd', {}, t)];
+    const d = dialog(h('h2', {}, 'Mouse and keyboard'),
+      h('dl', { class: 'keys' }, line('Click', 'Choose'), line('Right click', 'Look closer'), line('Wheel', 'Zoom the board'), line('Drag', 'Move the board'),
+        line('Arrows', 'Go from one thing to the next'), line('Enter', 'Press it'), line('I', 'Look closer at it'), line('W A S D', 'Move the board'), line('+ and -', 'Zoom'), line('0', 'See the whole board'),
+        line('Esc', 'Close, or open the menu'), hasRules(host || guest) && line('R', 'Rules'), host && line('Ctrl Z', 'Undo the last move'), canFull && line('F', 'Full screen'), line('?', 'This list')),
+      h('button', { class: 'go', onclick: () => d.close() }, 'Close'));
+  }
+  addEventListener('keydown', (e) => {
+    const box = [...document.querySelectorAll('dialog[open]')].pop() || document.querySelector('.cover'), typing = e.target.matches?.('input, select, textarea');
+    if (e.repeat && e.key === 'Enter' && !typing) return e.preventDefault();
+    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    if (box && step && !typing) {
+      const all = [...box.querySelectorAll('button:not(:disabled), select, input')], at = all.indexOf(document.activeElement);
+      e.preventDefault(); all[at < 0 ? (step > 0 ? 0 : all.length - 1) : (at + step + all.length) % all.length]?.focus(); return;
+    }
+    if (typing || !playing() || document.querySelector('dialog[open]')) return;
+    const k = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && k === 'z' && !e.shiftKey) { e.preventDefault(); return press('undo'); }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const app = { escape: 'menu', m: 'menu', r: 'rules', f: 'full', '?': 'help' }[k];
+    if (app) press(app); else if (step) toGame();
+  });
+  // A pack dropped on the shelf is added, as from the button.
+  addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); });
+  addEventListener('drop', (e) => { const f = e.dataTransfer?.files[0]; if (!f) return; e.preventDefault(); if (!host && !guest) importFile(f); });
+
   // ---- menu ----
+  const hasRules = (s) => !!(s.pack?.files['rules.html'] || s.frame?.rules);
+  // The rules run no scripts. They count as this page's own only so that Esc is heard while they have the focus.
+  async function rulesDialog(s) {
+    const x = dialog(h('h2', {}, 'Rules'), h('iframe', { sandbox: 'allow-same-origin', title: 'Rules', onload: (e) => { e.target.contentDocument?.addEventListener('keydown', (k) => k.key === 'Escape' && x.close()); e.target.focus(); }, srcdoc: `<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>body{font:17px/1.55 system-ui;margin:18px;color:#2a1a3a}h1,h2{line-height:1.15}</style>${await rulesNow(s)}` }), h('button', { autofocus: true, onclick: () => x.close() }, 'Close'));
+    x.classList.add('read');
+  }
   function menu() {
     const s = host || guest; if (!s) return;
-    const rules = s.pack?.files['rules.html'], k = host?.camp;
+    const k = host?.camp;
     const d = dialog(h('h2', {}, s.pack.meta.title), host && seatList(true),
       host && !PREVIEW && h('button', { onclick: () => { d.close(); const x = dialog(h('h2', {}, 'Scan to join'), ...invite(), h('button', { onclick: () => x.close() }, 'Close')); } }, 'Show the join code'),
-      host && h('button', { disabled: !host.history.length, onclick: () => { d.close(); host.undoing = true; host.state = host.history.pop(); host.frame.send({ t: 'restore', state: host.state }); toast('Took back the last move'); } }, 'Undo the last move'),
+      host && h('button', { disabled: !host.history.length, onclick: () => { d.close(); undo(); } }, 'Undo the last move'),
       k?.done && h('button', { onclick: () => { d.close(); nextDialog(); } }, 'Campaign'),
       k?.rec && !k.done && h('button', { onclick: () => { d.close(); restartGame(); } }, 'Play this game again from its start'),
-      (rules || s.frame?.rules) && h('button', { onclick: async () => { d.close(); const x = dialog(h('h2', {}, 'Rules'), h('iframe', { sandbox: '', title: 'Rules', srcdoc: `<!DOCTYPE html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><style>body{font:17px/1.55 system-ui;margin:18px;color:#2a1a3a}h1,h2{line-height:1.15}</style>${await rulesNow(s)}` }), h('button', { onclick: () => x.close() }, 'Close')); } }, 'Read the rules'),
+      hasRules(s) && h('button', { onclick: () => { d.close(); rulesDialog(s); } }, 'Read the rules'),
+      HERE === 'computer' && h('button', { onclick: () => { d.close(); keysDialog(); } }, 'Mouse and keyboard'),
+      canFull && HERE === 'computer' && h('button', { onclick: () => { d.close(); full(); } }, document.fullscreenElement ? 'Leave full screen' : 'Full screen'),
       h('button', { onclick: () => { d.close(); leave(); } }, host ? 'Save and go to the shelf' : 'Leave the game'),
       h('button', { class: 'go', onclick: () => d.close() }, 'Back to the game'));
   }
