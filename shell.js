@@ -71,7 +71,7 @@
     await Log.ready;
     if (!PREVIEW && Log.needsAsk() && !session.get('nearby')) nearbyScreen(next); else next();
   }
-  const nearbyButton = (t, next) => Log.canAsk() && t && Log.explain(t).id === 'BLOCKED' && h('button', { type: 'button', class: 'go', onclick: () => nearbyScreen(next) }, 'Allow nearby devices');
+  const nearbyButton = (t, next) => Log.canAsk() && t && ['BLOCKED', 'UNSURE'].includes(Log.explain(t).id) && h('button', { type: 'button', class: 'go', onclick: () => nearbyScreen(next) }, 'Allow nearby devices');
   function reportScreen() {
     const d = dialog(h('h2', {}, 'Connection report'), h('p', {}, 'It has your name here, phone model, browser and wifi address. It has nothing from your games.'),
       h('pre', { class: 'report' }, Log.report(me.name)), h('button', { class: 'go', onclick: sendReport }, 'Send'), h('button', { onclick: () => d.close() }, 'Close'));
@@ -615,7 +615,7 @@
       show(h('div', { class: 'page' }, h('h1', {}, 'Could not join'), h('p', {}, e.message), e.fix && h('p', { id: 'fix' }, e.fix), nearbyButton(Log.last(), () => { guest = null; join(code); }), h('button', { class: Log.canAsk() ? '' : 'go', onclick: () => { guest = null; join(code); } }, 'Try again'), reportButton(), h('button', { class: 'text', onclick: leave }, 'Back to the shelf')));
       // Knowing which phone has the strict network says who should switch.
       const t = Log.last(), fix = document.getElementById('fix');
-      if (t?.apart && fix) { Log.network = await Net.check(); fix.textContent = Log.explain(t).fix; }
+      if (t && fix && Log.explain(t).id === 'APART') { Log.network = await Net.check(); fix.textContent = Log.explain(t).fix; }
     }
   }
   function play(link) {
