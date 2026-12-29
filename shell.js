@@ -271,6 +271,7 @@
       onlink: addLink,
       onstate: (s) => { if (host) { host.net = s; paintNet(); } },
     });
+    Log.network = ''; checkNetwork();
     const mine = host, go = (f) => nearbyFirst(() => host === mine && f());
     if (save) return go(startHost);
     // On a new phone the name comes first: the seats are filled from it, or the same person would sit there twice.
@@ -291,8 +292,30 @@
   const players = () => host.seats.map((s, i) => ({ name: s.name, color: COLORS[i], here: !!(s.local || s.link?.opened) }));
   const netText = () => ({ up: '', connecting: 'Getting the join code ready…', down: 'No internet for the join code. Use “Join without internet”.', taken: 'This join code is busy. Go back and host again.' })[host.net] || '';
   function paintNet() { const el = document.getElementById('net'); if (el) el.textContent = netText(); }
+  // Is this network fit for friends who are not in the room? Asked again when the phone changes network.
+  const DISTANCE = {
+    open: 'This network suits friends who are far away too. Someone on a strict network may still not get in.',
+    strict: 'Friends who are far away may not get in on this network. Switch between wifi and mobile data, or have someone else with the game host it. Friends on the same wifi are fine.',
+    blocked: 'This network blocks direct links, so only friends on the same wifi can join. For friends far away, switch between wifi and mobile data.',
+  };
+  let checks = 0;
+  async function checkNetwork() {
+    if (PREVIEW || !host) return;
+    const mine = host, turn = ++checks, kind = await Net.check();
+    if (host !== mine || turn !== checks) return;
+    Log.network = kind; const el = document.getElementById('distance'); if (el) el.textContent = DISTANCE[kind] || '';
+  }
+  addEventListener('online', checkNetwork); navigator.connection?.addEventListener?.('change', checkNetwork);
+  async function sendInvite() {
+    const text = `Play ${host.pack.meta.title} with me. The code is ${host.code.toUpperCase()}.`, url = `${base()}#j-${host.code}`;
+    if (!navigator.share) return copy(`${text} ${url}`);
+    try { await navigator.share({ text, url }); } catch (e) { if (e.name !== 'AbortError') copy(`${text} ${url}`); }
+  }
   const invite = () => [qr(`${base()}#j-${host.code}`), h('p', { class: 'code' }, host.code.toUpperCase()),
     h('p', { id: 'net', role: 'status' }, netText()),
+    h('button', { onclick: sendInvite }, 'Send the invite link'),
+    h('p', {}, 'For friends who are not here. Come back to this page after you send it: they can only join while it is open.'),
+    h('p', { id: 'distance', role: 'status' }, DISTANCE[Log.network] || ''),
     h('div', { id: 'trouble', role: 'status' }, trouble()),
     h('button', { onclick: offlineHost }, 'Join without internet')];
   // The host learns when a phone found the game but could not get in.
@@ -311,7 +334,7 @@
     const start = h('button', { class: 'go', disabled: n < min || !!away?.length, onclick: () => startHost() }, away?.length ? `Waiting for ${away.join(', ')}` : n < min ? `Waiting for ${min - n} more` : `Start with ${n} ${n === 1 ? 'player' : 'players'}`);
     show(h('div', { class: 'page' }, h('h1', {}, host.pack.meta.title),
       k && h('p', {}, h('b', {}, k.rec?.name || k.name), h('br'), k.rec ? k.rec.title : 'A new campaign'),
-      !PREVIEW && h('section', { class: 'panel' }, h('h2', {}, 'Scan to join'), h('p', {}, 'Friends on the same wifi point their camera here.'), ...invite()),
+      !PREVIEW && h('section', { class: 'panel' }, h('h2', {}, 'Scan to join'), h('p', {}, 'Friends in the room point their camera here.'), ...invite()),
       h('section', { class: 'panel' }, h('h2', {}, 'Players'), seatList(false),
         away?.length ? h('p', {}, 'Someone not playing today? Remove them. They can come back next game.') : null,
         n < max && h('button', { onclick: addLocal }, 'Add a player on this phone'),
@@ -582,7 +605,10 @@
       if (guest !== mine) return;
       if (again && again < 40) return setTimeout(() => guest === mine && join(code, again + 1), Math.min(1000 * again, 8000));
       failed = Log.own(me.name, 1).slice(0, 1500);
-      show(h('div', { class: 'page' }, h('h1', {}, 'Could not join'), h('p', {}, e.message), e.fix && h('p', {}, e.fix), nearbyButton(Log.last(), () => { guest = null; join(code); }), h('button', { class: Log.canAsk() ? '' : 'go', onclick: () => { guest = null; join(code); } }, 'Try again'), reportButton(), h('button', { class: 'text', onclick: leave }, 'Back to the shelf')));
+      show(h('div', { class: 'page' }, h('h1', {}, 'Could not join'), h('p', {}, e.message), e.fix && h('p', { id: 'fix' }, e.fix), nearbyButton(Log.last(), () => { guest = null; join(code); }), h('button', { class: Log.canAsk() ? '' : 'go', onclick: () => { guest = null; join(code); } }, 'Try again'), reportButton(), h('button', { class: 'text', onclick: leave }, 'Back to the shelf')));
+      // Knowing which phone has the strict network says who should switch.
+      const t = Log.last(), fix = document.getElementById('fix');
+      if (t?.apart && fix) { Log.network = await Net.check(); fix.textContent = Log.explain(t).fix; }
     }
   }
   function play(link) {
