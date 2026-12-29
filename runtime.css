@@ -23,4 +23,9 @@ button{font:inherit;color:inherit;touch-action:manipulation}
 .kit-turn button.go{background:#1c1726;color:#fff}
 .kit-turn button:disabled{opacity:.3}
 .kit-turn p{flex:1;margin:0;text-align:center}
+button:not(:disabled),.to,[role=button]{cursor:pointer}
+.kit-surface,.map:has(>.world){cursor:grab}.kit-surface:active,.map:has(>.world):active{cursor:grabbing}
+.kit-panel:focus,.kit-page:focus,#kit-inspect:focus{outline:0}
+@media(hover:hover) and (pointer:fine){*{scrollbar-width:thin;scrollbar-color:#8a8a8a99 transparent}:where(button:not(:disabled):hover){filter:brightness(1.08)}}
+@media(min-width:700px) and (min-height:600px){#kit-sheet{align-items:center}.kit-panel{width:min(92vw,620px);border-radius:18px;max-height:88%}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

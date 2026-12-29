@@ -1,7 +1,7 @@
 // Connection reports: what each attempt to link two phones did, in words short enough for a chat message.
 // Kept on the phone. A guest that fails also sends its report to the host through the matchmaking service.
 window.Log = (() => {
-  const VERSION = 8, KEEP = 4;
+  const VERSION = 9, KEEP = 4;
   const load = () => { try { return JSON.parse(localStorage.getItem('log')) || {}; } catch { return {}; } };
   const data = { tries: [], inbox: [], ...load() };
   // A page that was closed halfway leaves its attempt open.
