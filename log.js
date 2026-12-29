@@ -1,7 +1,7 @@
 // Connection reports: what each attempt to link two phones did, in words short enough for a chat message.
 // Kept on the phone. A guest that fails also sends its report to the host through the matchmaking service.
 window.Log = (() => {
-  const VERSION = 7, KEEP = 4;
+  const VERSION = 8, KEEP = 4;
   const load = () => { try { return JSON.parse(localStorage.getItem('log')) || {}; } catch { return {}; } };
   const data = { tries: [], inbox: [], ...load() };
   // A page that was closed halfway leaves its attempt open.
@@ -34,10 +34,15 @@ window.Log = (() => {
   const addresses = (sdp) => [...new Set([...String(sdp).matchAll(/^a=candidate:\S+ \d+ udp \d+ (\S+) \d+ typ host/gim)].map((m) => kind(m[1])))];
   const nets = (list) => list.filter((a) => PRIVATE.test(a)).map((a) => a.split('.').slice(0, 3).join('.'));
 
+  // Are the two phones behind different internet connections? Only the answer is kept, never the addresses.
+  // One phone without an outside address is on another network too: on the same one, both would have found it.
+  const outside = (sdp) => [...String(sdp).matchAll(/^a=candidate:\S+ \d+ udp \d+ (\d+\.\S+) \d+ typ srflx/gim)].map((m) => m[1]);
+  const apart = (mine, theirs) => { const a = outside(mine), b = outside(theirs); return a.length || b.length ? !a.some((ip) => b.includes(ip)) : null; };
+
   // ---- one attempt ----
   class Try {
     constructor(role, way, code = '') {
-      Object.assign(this, { role, way, code, at: Date.now(), net: navigator.connection?.type || '', steps: [], mine: [], theirs: [], sent: 0, answered: 0, heard: 0, result: '' });
+      Object.assign(this, { role, way, code, at: Date.now(), net: navigator.connection?.type || '', steps: [], mine: [], theirs: [], sent: 0, answered: 0, heard: 0, apart: null, result: '' });
       data.tries = [...data.tries, this].slice(-KEEP); save();
     }
     note(text) { if (!this.result && this.steps.length < 14) { this.steps.push([Date.now() - this.at, text]); save(); } }
@@ -46,6 +51,7 @@ window.Log = (() => {
       const look = async () => {
         if (this.result) return clearInterval(timer);
         this.mine = addresses(pc.localDescription?.sdp); this.theirs = addresses(pc.remoteDescription?.sdp);
+        this.apart = apart(pc.localDescription?.sdp, pc.remoteDescription?.sdp);
         const sum = { sent: 0, answered: 0, heard: 0 };
         try {
           (await pc.getStats()).forEach((s) => {
@@ -74,6 +80,13 @@ window.Log = (() => {
     if (canAsk()) return `This phone has Android ${phone.android}, which keeps browsers off the wifi until you allow it. Press “Allow nearby devices”. If nothing asks you, open Settings, Apps, Chrome (or the browser you use), Permissions, Nearby devices, and choose Allow. If that does not help, the wifi may keep phones apart, so try a hotspot.`;
     return `${who} open Settings, Apps, Chrome (or the browser you use), Permissions, Nearby devices, and choose Allow. Then close and reopen this page. If that does not help, the wifi may keep phones apart, so try a hotspot.`;
   };
+  let network = ''; // what Net.check said about this phone's network
+  const TOGETHER = ' If you are in the same room, join the same wifi.';
+  const AWAY = {
+    open: `Each of you can switch between wifi and mobile data and try again. Home wifi usually works best.${TOGETHER}`,
+    strict: `It is probably this phone’s network. Switch this phone between wifi and mobile data and try again.${TOGETHER}`,
+  };
+  AWAY.blocked = AWAY.strict;
   function explain(t) {
     const say = (id, what, fix) => ({ id, what, fix });
     if (t.result === 'connected') return say('OK', 'Connected.', '');
@@ -83,6 +96,7 @@ window.Log = (() => {
     if (t.result === 'no-answer') return say('NO-ANSWER', 'The host’s phone did not answer.', 'Ask the host to reload their page and keep the game on screen, then try again.');
     if (t.result === 'interrupted') return say('INTERRUPTED', 'The page was closed before the phones connected.', 'Try again.');
     if (t.answered || t.heard) return say('HALF-OPEN', 'The phones reached each other, but the connection did not finish.', 'Try again. If it repeats, turn off any VPN on both phones.');
+    if (t.apart) return say('APART', 'The phones are on different networks, and one of those networks blocks direct links.', AWAY[network] || AWAY.open);
     if (!t.mine.length) return say('NO-ADDRESS', 'The browser did not find a wifi network on this phone.', 'Join the same wifi or hotspot, then reload this page.');
     const a = nets(t.mine), b = nets(t.theirs);
     if (a.length && b.length && !a.some((n) => b.includes(n))) return say('OTHER-NETWORK', 'The phones seem to be on different networks.', 'Put both on the same wifi, turn off any VPN, then try again.');
@@ -103,7 +117,7 @@ window.Log = (() => {
   const shown = (n) => data.tries.filter((t) => t.steps.length).slice(-n);
   function own(name, n = 2) {
     const tries = shown(n), last = tries.at(-1);
-    return [`${name || 'No name'}: ${phoneLine()}`, last?.result && explain(last).what, phone.local && `Site permission for local network: ${phone.local}`, ...tries.map(tryText)].filter(Boolean).join('\n');
+    return [`${name || 'No name'}: ${phoneLine()}`, last?.result && explain(last).what, phone.local && `Site permission for local network: ${phone.local}`, network && `Network for friends far away: ${network}`, ...tries.map(tryText)].filter(Boolean).join('\n');
   }
   const report = (name) => [`Game table connection report (v${VERSION})`, own(name), ...data.inbox.map((r) => `Sent by a guest at ${clock(r.at)}\n${r.text}`)].join('\n\n');
   // Reports from guests arrive over the network: plain text, capped, one per phone.
@@ -113,6 +127,6 @@ window.Log = (() => {
   }
   const clearInbox = () => { data.inbox = []; save(); };
 
-  const api = { version: VERSION, ready, canAsk, askNearby, needsAsk: () => canAsk() && phone.local === 'prompt', start: (...a) => new Try(...a), explain, own, report, receive, clearInbox, last: () => shown(1)[0], onchange: null };
+  const api = { version: VERSION, ready, canAsk, askNearby, needsAsk: () => canAsk() && phone.local === 'prompt', start: (...a) => new Try(...a), explain, own, report, receive, clearInbox, get network() { return network; }, set network(v) { network = v; }, last: () => shown(1)[0], onchange: null };
   return api;
 })();

@@ -96,6 +96,33 @@ window.Net = (() => {
     return { link, sdp: pc.localDescription.sdp };
   }
 
+  // Can friends on other networks reach this one? Two address services are asked from the same socket.
+  //   open:    both saw the same port, so a direct link usually works.
+  //   strict:  each saw another port, so the address a friend is given is already wrong.
+  //   blocked: nobody answered, though the phone has internet.
+  //   '':      not known, for example when only one of them answered.
+  async function check() {
+    const pc = newPc(true), ports = new Map(); // one entry for each socket of this phone
+    try {
+      let quick = false;
+      pc.onicecandidate = ({ candidate: c }) => {
+        if (c?.type !== 'srflx' || c.protocol !== 'udp' || c.address?.includes(':')) return;
+        const from = `${c.relatedAddress}:${c.relatedPort}`;
+        ports.set(from, (ports.get(from) || new Set()).add(c.port));
+      };
+      pc.createDataChannel('check');
+      await pc.setLocalDescription(await pc.createOffer());
+      // A service that does not answer keeps the search going for longer than this.
+      await new Promise((res) => {
+        const done = () => { if (pc.iceGatheringState === 'complete') { quick = true; res(); } };
+        pc.addEventListener('icegatheringstatechange', done); done(); setTimeout(res, 5000);
+      });
+      if ([...ports.values()].some((p) => p.size > 1)) return 'strict';
+      if (!ports.size) return !quick && navigator.onLine ? 'blocked' : '';
+      return quick && cfg.iceServers.length > 1 ? 'open' : '';
+    } catch { return ''; } finally { pc.close(); }
+  }
+
   // ---- matchmaking (PeerJS server protocol, used only as a mailbox) ----
   // The public server hangs up on any message that is not shaped exactly like the PeerJS client's own.
   const parcel = (type, sdp, id, metadata) => ({ sdp: { type, sdp }, type: 'data', connectionId: id,
@@ -263,5 +290,5 @@ window.Net = (() => {
     } catch (e) { log.note(e.message); log.end('failed'); throw e; }
   }
 
-  return { rand, hostRoom, joinRoom, offlineOffer, offlineAnswer };
+  return { rand, check, hostRoom, joinRoom, offlineOffer, offlineAnswer };
 })();
