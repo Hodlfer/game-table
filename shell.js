@@ -12,6 +12,9 @@
   };
   const me = local.get('me') || { token: Net.rand(20), name: '' };
   local.set('me', me);
+  const cleanName = (n) => String(n || '').trim().slice(0, 20).trim();
+  // Earlier names are kept, because a campaign copy may still list this person under one of them.
+  const setMyName = (n) => { if (n !== me.name) { me.was = [me.name, ...(me.was || [])].filter((x) => x && x !== n).slice(0, 5); me.name = n; } local.set('me', me); };
   let host = null, guest = null;
 
   // ---- small helpers ----
@@ -99,6 +102,7 @@
       mine.length ? h('div', { class: 'shelf' }, mine.map((p) => (p.meta.campaign ? campaignBox(p, lines(camps.filter((c) => c.game === p.meta.id), p)) : box(p, saves.find((s) => s.game === p.meta.id))))) :
         h('div', { class: 'empty' }, h('h2', {}, `No games on this ${HERE} yet`), h('p', {}, `Download a .bgame pack from your collection, then add it here${HERE === 'phone' ? '' : ' or drop it on this page'}. It stays on this ${HERE}.`), add()),
       lost.length ? h('section', { class: 'panel' }, h('h2', {}, 'Campaigns without their game'), h('p', {}, `Add the game pack to play them on this ${HERE}.`), h('ul', { class: 'camps' }, lines(lost))) : null,
+      me.name && h('button', { class: 'text', onclick: () => nameDialog('Your name', 'Save', me.name, setMyName, shelf) }, `Playing as ${me.name}. Change name`),
       !PREVIEW && h('button', { class: 'text', onclick: reportScreen }, 'Phones not connecting? Open the report'),
       !PREVIEW && h('p', { class: 'off', style: 'text-align:center' }, `Version ${Log.version}`)));
   }
@@ -267,7 +271,7 @@
     const pack = await Pack.parse(rec.blob);
     host = {
       since: Date.now(), pack, code: save?.code || Net.rand(5), token: save?.token || Net.rand(12), started: !!save,
-      seats: save ? save.seats.map((s) => ({ ...s, link: null })) : camp?.rec ? seatsFrom(camp.rec, camp.last, pack.meta.players.max) : [{ id: me.token, name: me.name || 'Host', local: true }],
+      seats: save ? again(save.seats) : camp?.rec ? seatsFrom(camp.rec, camp.last, pack.meta.players.max) : [{ id: me.token, name: me.name || 'Host', local: true }],
       state: save?.state || null, history: save?.history || [], options: save?.options || camp?.rec?.options || Object.fromEntries((pack.meta.options || []).map((o) => [o.id, o.choices[0].id])),
       views: null, active: [], over: null, net: 'connecting', sending: new Set(),
       camp: camp && { rec: camp.rec || null, name: camp.name, done: !!save?.done, saved: !!save?.done },
@@ -283,15 +287,17 @@
     // On a new phone the name comes first: the seats are filled from it, or the same person would sit there twice.
     if (!me.name) askName(() => { if (camp?.rec) host.seats = seatsFrom(camp.rec, camp.last, pack.meta.players.max); go(lobby); }); else go(lobby);
   }
+  // This person may have changed their name since the game was saved.
+  const again = (seats) => seats.map((s) => ({ ...s, name: (s.id === me.token && me.name) || s.name, link: null }));
   // The same people usually come back, so the lobby starts with the last game's names.
   function seatsFrom(c, last, max) {
-    if (last) return last.seats.map((s) => ({ ...s, link: null }));
-    const onePhone = c.table.every((p) => p.local), others = c.table.filter((p) => p.name !== me.name);
+    if (last) return again(last.seats);
+    const onePhone = c.table.every((p) => p.local), mine = [me.name, ...(me.was || [])].map((n) => c.table.find((p) => p.name === n)).find(Boolean), others = c.table.filter((p) => p !== mine);
     return [{ id: me.token, name: me.name || 'Host', local: true }, ...others.map(({ name }) => (onePhone ? { id: Net.rand(20), name, local: true } : { id: null, name, link: null }))].slice(0, max);
   }
   function askName(next, label = 'Continue') {
     const input = h('input', { id: 'name', maxlength: 20, autocomplete: 'nickname', value: me.name });
-    show(h('form', { class: 'page', onsubmit: (e) => { e.preventDefault(); const n = input.value.trim(); if (!n) return input.focus(); me.name = n; local.set('me', me); if (host) host.seats[0].name = n; next(); } },
+    show(h('form', { class: 'page', onsubmit: (e) => { e.preventDefault(); const n = cleanName(input.value); if (!n) return input.focus(); setMyName(n); if (host) host.seats[0].name = n; next(); } },
       h('h1', {}, 'What should we call you?'), h('label', { for: 'name' }, 'Your name', input), h('button', { class: 'go' }, label), h('button', { type: 'button', class: 'text', onclick: leave }, 'Back')));
     input.focus();
   }
@@ -350,20 +356,38 @@
   function seatList(started) {
     return h('ul', { class: 'seats' }, host.seats.map((s, i) => h('li', {}, h('span', { class: 'dot', style: `background:${COLORS[i]}` }), h('span', {}, s.name),
       s.local ? h('span', { class: 'off' }, `This ${HERE}`) : !s.link?.opened && h('span', { class: 'off' }, host.camp && !started ? 'Not here yet' : s.id ? 'Disconnected' : 'Open seat'),
+      s.local && h('button', { class: 'text', 'aria-label': `Rename ${s.name}`, onclick: () => renameLocal(s) }, 'Rename'),
       !started && i > 0 && h('button', { class: 'text', onclick: () => { host.seats.splice(i, 1); s.link?.send({ t: 'bye', text: 'The host removed you from the game.' }); setTimeout(() => s.link?.close(), 300); changed(); } }, 'Remove'),
       started && !s.local && s.id && !s.link?.opened && h('button', { class: 'text', onclick: (e) => { s.id = null; persist(); e.target.closest('dialog').close(); toast(`The next person to join takes over from ${s.name}.`); } }, 'Free the seat'))));
   }
-  function addLocal() {
-    const input = h('input', { id: 'pname', maxlength: 20 });
-    const d = dialog(h('h2', {}, `Who else is on this ${HERE}?`), h('form', { style: 'display:grid;gap:14px', onsubmit: (e) => { e.preventDefault(); const n = input.value.trim(); if (!n) return; d.close(); if (host.seats.length < host.pack.meta.players.max) host.seats.push({ id: Net.rand(20), name: n, local: true }); changed(); } },
-      h('label', { for: 'pname' }, 'Name', input), h('button', { class: 'go' }, 'Add player')));
-    input.focus();
+  // While this is open the lobby behind it is not redrawn, so `after` does that once it closes.
+  function nameDialog(title, label, value, save, after) {
+    document.querySelectorAll('dialog').forEach((x) => x.close());
+    const input = h('input', { id: 'pname', maxlength: 20, value, autocomplete: 'off' });
+    const d = dialog(h('h2', {}, title), h('form', { style: 'display:grid;gap:14px', onsubmit: (e) => { e.preventDefault(); const n = cleanName(input.value); if (!n) return input.focus(); save(n); d.close(); } },
+      h('label', { for: 'pname' }, 'Name', input), h('button', { class: 'go' }, label), h('button', { type: 'button', onclick: () => d.close() }, 'Cancel')));
+    d.classList.add('naming'); d.addEventListener('close', () => after?.());
+    input.focus(); input.select();
   }
+  function addLocal() {
+    const mine = host;
+    nameDialog(`Who else is on this ${HERE}?`, 'Add player', '', (name) => { if (host.seats.length < host.pack.meta.players.max) host.seats.push({ id: Net.rand(20), name, local: true }); }, () => host === mine && changed());
+  }
+  function renameLocal(s) {
+    const mine = host;
+    nameDialog('Change name', 'Save', s.name, (n) => { s.name = n; if (s.id === me.token) setMyName(n); persist(); }, () => host === mine && changed());
+  }
+  // A guest who is not connected right now tells the host the new name on the way back in.
+  function renameMe() {
+    const g = guest;
+    nameDialog('Change name', 'Save', me.name, (n) => { setMyName(n); if (g.link?.opened) g.link.send({ t: 'name', name: n }); }, () => guest === g && g.link && !g.playing && guestLobby());
+  }
+  const seatNames = () => host.seats.map((s) => s.name);
   function changed() {
     if (!host) return;
     const list = players();
     host.seats.forEach((s, i) => s.link?.send({ t: 'lobby', players: list, seat: i, title: host.pack.meta.title, started: host.started }));
-    if (host.started) push(); else if (!document.querySelector('dialog[open]')) lobby();
+    if (host.started) { host.frame?.send({ t: 'names', names: seatNames() }); push(); } else if (!document.querySelector('dialog[open]')) lobby();
   }
 
   function addLink(link) {
@@ -375,6 +399,7 @@
       if (!seat) return;
       if (m.t === 'need') { link.send({ t: 'pack', size: host.pack.blob.size }); link.sendBlob(host.pack.blob); }
       if (m.t === 'have') { link.ready = true; if (host.started) push(); sendCopy(link); }
+      if (m.t === 'name' && cleanName(m.name)) { seat.name = cleanName(m.name); persist(); changed(); }
       if (m.t === 'kept') link.kept = m.head;
       if (m.t === 'act' && host.started) host.frame?.send({ t: 'action', seat: host.seats.indexOf(seat), action: m.action });
       if (m.t === 'leave') { if (!host.started) host.seats.splice(host.seats.indexOf(seat), 1); link.close(); }
@@ -382,10 +407,11 @@
     link.onclose = () => { if (host === mine && host.seats.some((s) => s.link === link)) { const s = host.seats.find((x) => x.link === link); s.link = null; if (host.started) toast(`${s.name} lost the connection`); changed(); } };
   }
   function seatGuest(link, m) {
-    const id = String(m.token || '').slice(0, 40), name = String(m.name || 'Guest').trim().slice(0, 20) || 'Guest';
+    const id = String(m.token || '').slice(0, 40), name = cleanName(m.name) || 'Guest';
+    const known = [name, ...(Array.isArray(m.was) ? m.was.slice(0, 5).map(cleanName) : [])].filter(Boolean).map((n) => n.toLowerCase()); // a campaign copy may hold an earlier name
     let s = id && host.seats.find((x) => x.id === id && !x.local);
-    if (s) { const old = s.link; s.link = link; if (old && old !== link) old.close(); }
-    else if (!host.started && (s = host.camp && host.seats.find((x) => !x.id && !x.local && x.name.toLowerCase() === name.toLowerCase()))) Object.assign(s, { id, name, link });
+    if (s) { const old = s.link; s.link = link; s.name = cleanName(m.name) || s.name; if (old && old !== link) old.close(); }
+    else if (!host.started && (s = host.camp && known.map((n) => host.seats.find((x) => !x.id && !x.local && x.name.toLowerCase() === n)).find(Boolean))) Object.assign(s, { id, name, link });
     else if (!host.started && host.seats.length < host.pack.meta.players.max) host.seats.push(s = { id, name, link });
     else if (host.started && (s = host.seats.find((x) => !x.id && !x.local))) Object.assign(s, { id, name, link });
     else { link.send({ t: 'bye', text: host.started ? 'This game has already started and every seat is taken.' : 'This game is full.' }); return setTimeout(() => link.close(), 500); }
@@ -395,7 +421,6 @@
 
   async function startHost() {
     const mine = host;
-    const names = players().map(({ name, color }) => ({ name, color }));
     session.set('hosting', host.pack.meta.id); session.set('campaign', host.camp?.rec?.id);
     host.started = true;
     // A shared phone always opens covered: after a reload, nobody knows whose hands it is in.
@@ -403,16 +428,16 @@
     host.frame = await makeFrame(host.pack, (m) => host === mine && fromHostFrame(m));
     if (host !== mine) return;
     host.ui = tableScreen(host.frame, host.pack.meta.title);
-    if (host.state) host.frame.send({ t: 'restore', state: host.state });
-    else host.frame.send({ t: 'start', players: names, options: host.options, ...(host.camp && { schema: host.pack.meta.schema, campaign: host.camp.rec ? { c: host.camp.rec.c, schema: host.camp.rec.schema } : {} }) });
+    if (host.state) host.frame.send({ t: 'restore', state: host.state, names: seatNames() });
+    else host.frame.send({ t: 'start', players: players().map(({ name, color }) => ({ name, color })), options: host.options, ...(host.camp && { schema: host.pack.meta.schema, campaign: host.camp.rec ? { c: host.camp.rec.c, schema: host.camp.rec.schema } : {} }) });
     changed();
   }
   function fromHostFrame(m) {
     const k = host.camp, meta = host.pack.meta;
     if (m.t === 'sync') {
       if (m.sealed || k?.done) host.history = [];
-      else if (host.state && !host.undoing && JSON.stringify(host.state) !== JSON.stringify(m.state)) host.history = [...host.history, host.state].slice(-15);
-      host.undoing = false;
+      else if (host.state && !host.undoing && !m.renamed && JSON.stringify(host.state) !== JSON.stringify(m.state)) host.history = [...host.history, host.state].slice(-15);
+      if (!m.renamed) host.undoing = false;
       Object.assign(host, { state: m.state, views: m.views, active: m.active, over: m.over });
       persist(); push();
       if (k && !m.over) k.asked = false;
@@ -593,7 +618,7 @@
   function joinScreen(code = '') {
     const input = h('input', { id: 'code', maxlength: 5, value: code, autocapitalize: 'characters', autocomplete: 'off', spellcheck: 'false', style: 'text-transform:uppercase;letter-spacing:.12em' });
     const name = h('input', { id: 'name', maxlength: 20, value: me.name, autocomplete: 'nickname' });
-    show(h('form', { class: 'page', onsubmit: (e) => { e.preventDefault(); const c = input.value.trim().toLowerCase(), n = name.value.trim(); if (!n) return name.focus(); if (c.length !== 5) { toast('The join code has 5 characters.'); return input.focus(); } me.name = n; local.set('me', me); nearbyFirst(() => join(c)); } },
+    show(h('form', { class: 'page', onsubmit: (e) => { e.preventDefault(); const c = input.value.trim().toLowerCase(), n = cleanName(name.value); if (!n) return name.focus(); if (c.length !== 5) { toast('The join code has 5 characters.'); return input.focus(); } setMyName(n); nearbyFirst(() => join(c)); } },
       h('h1', {}, 'Join a game'), h('p', {}, 'Scan the host’s code with your camera, or type it here.'),
       h('label', { for: 'name' }, 'Your name', name), h('label', { for: 'code' }, 'Join code', input),
       h('button', { class: 'go' }, 'Join'), h('button', { type: 'button', class: 'text', onclick: leave }, 'Back')));
@@ -630,7 +655,7 @@
         if (rec) { g.pack = await Pack.parse(rec.blob); link.send({ t: 'have' }); } else link.send({ t: 'need' });
       } else if (m.t === 'pack') { parts = []; got = 0; g.size = m.size; guestLobby(); }
       else if (m.t === 'lobby') { g.players = m.players; g.title = m.title; g.seat = m.seat;
-        if (g.playing && !m.started) { g.frame?.end(); g.playing = false; g.framing = g.frame = g.ui = null; } // the host is setting up the next game
+        if (g.playing && !m.started) { g.frame?.end(); g.playing = false; g.framing = g.frame = g.ui = null; show(); } // the host is setting up the next game
         if (!g.playing) guestLobby();
       } else if (m.t === 'campaign') keepGuestCopy(link, m);
       else if (m.t === 'play') { g.last = m; g.playing = true; guestTable(); }
@@ -656,13 +681,14 @@
       if (!g.playing) waiting('Reconnecting…', 'The host may have locked their phone or switched apps.');
       join(g.code, 1);
     };
-    link.send({ t: 'hello', token: me.token, name: me.name });
+    link.send({ t: 'hello', token: me.token, name: me.name, was: me.was });
   }
   function guestLobby() {
     const g = guest;
+    if (document.querySelector('.naming[open]')) return;
     show(h('div', { class: 'page' }, h('h1', {}, g.title || 'Joining…'), h('p', {}, g.size ? 'Getting the game from the host.' : 'You’re in. The host will start the game.'),
       g.size ? h('progress', { id: 'load', max: 1, value: 0 }) : null,
-      h('section', { class: 'panel' }, h('h2', {}, 'Players'), h('ul', { class: 'seats' }, (g.players || []).map((p, i) => h('li', {}, h('span', { class: 'dot', style: `background:${p.color}` }), h('span', {}, p.name), i === g.seat && h('span', { class: 'off' }, 'You'))))),
+      h('section', { class: 'panel' }, h('h2', {}, 'Players'), h('ul', { class: 'seats' }, (g.players || []).map((p, i) => h('li', {}, h('span', { class: 'dot', style: `background:${p.color}` }), h('span', {}, p.name), i === g.seat && [h('span', { class: 'off' }, 'You'), h('button', { class: 'text', 'aria-label': `Rename ${p.name}`, onclick: renameMe }, 'Rename')])))),
       h('button', { class: 'text', onclick: leave }, 'Leave')));
   }
   async function guestTable() {
@@ -684,7 +710,7 @@
   const playing = () => !!(host?.started || guest?.playing) && !!document.querySelector('.table');
   function undo() {
     if (!host?.history.length) return host && toast('There is nothing to undo.');
-    host.undoing = true; host.state = host.history.pop(); host.frame.send({ t: 'restore', state: host.state }); toast('Took back the last move');
+    host.undoing = true; host.state = host.history.pop(); host.frame.send({ t: 'restore', state: host.state, names: seatNames() }); toast('Took back the last move');
   }
   const canFull = document.fullscreenEnabled;
   const full = () => { if (canFull) document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen().catch(() => {}); };
@@ -734,6 +760,7 @@
       host && h('button', { disabled: !host.history.length, onclick: () => { d.close(); undo(); } }, 'Undo the last move'),
       k?.done && h('button', { onclick: () => { d.close(); nextDialog(); } }, 'Campaign'),
       k?.rec && !k.done && h('button', { onclick: () => { d.close(); restartGame(); } }, 'Play this game again from its start'),
+      guest && h('button', { onclick: renameMe }, 'Change my name'),
       hasRules(s) && h('button', { onclick: () => { d.close(); rulesDialog(s); } }, 'Read the rules'),
       HERE === 'computer' && h('button', { onclick: () => { d.close(); keysDialog(); } }, 'Mouse and keyboard'),
       canFull && HERE === 'computer' && h('button', { onclick: () => { d.close(); full(); } }, document.fullscreenElement ? 'Leave full screen' : 'Full screen'),
