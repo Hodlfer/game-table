@@ -259,11 +259,26 @@
 
   const kit = { h, img, toast, sheet, inspect, press, surface, story, url: (n) => urls[n], data: ctx.data };
 
-  function sync(sealed) {
+  // Players can change their names during a game. Games keep them in arrays called `names`, one for each seat.
+  // Lines already written, such as a log, keep the name of their time.
+  function rename(names) {
+    const was = state.players.map((p) => p.name);
+    if (!names || names.length !== was.length || names.every((n, i) => n === was[i])) return false;
+    const walk = (x) => {
+      if (!x || typeof x !== 'object') return;
+      for (const [k, v] of Object.entries(x)) {
+        if (k === 'names' && Array.isArray(v) && v.length === was.length && v.every((n, i) => n === was[i])) x[k] = [...names]; else walk(v);
+      }
+    };
+    walk(state.g);
+    state.players = state.players.map((p, i) => ({ ...p, name: names[i] }));
+    return true;
+  }
+  function sync(sealed, renamed) {
     const n = state.players.length, out = {};
     for (let s = 0; s < n; s++) out[s] = clone(G.view(state.g, s));
     const over = G.over?.(state.g) || null;
-    post({ t: 'sync', state, views: out, active: over ? [] : G.active(state.g), over, sealed });
+    post({ t: 'sync', state, views: out, active: over ? [] : G.active(state.g), over, sealed, renamed });
   }
   const on = {
     async init(m) {
@@ -294,7 +309,8 @@
       post({ t: 'finished', c, title: G.campaign.title(c), over: G.campaign.over?.(c)?.text || null });
     },
     rules(m) { post({ t: 'rules', html: String(G.rules(m.view, { data: ctx.data })) }); },
-    restore(m) { state = m.state; sync(); },
+    restore(m) { state = m.state; rename(m.names); sync(); },
+    names(m) { if (state && rename(m.names)) sync(false, true); },
     action(m) {
       let sealed = false;
       try {
