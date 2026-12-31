@@ -129,7 +129,7 @@ window.Net = (() => {
     ...(type === 'offer' && { label: id, reliable: true, serialization: 'raw', ...(metadata && { metadata }) }) });
   const sdpIn = (m) => (typeof m.payload?.sdp?.sdp === 'string' ? m.payload.sdp.sdp : '');
   class Mailbox {
-    constructor(id, token) { this.id = id; this.token = token; this.dead = false; this.wait = 1000; this.connect(); }
+    constructor(id, token) { this.id = id; this.token = token; this.nobody = ''; this.mute = 0; this.dead = false; this.wait = 1000; this.connect(); }
     connect() {
       if (this.dead) return;
       const q = new URLSearchParams({ id: this.id, token: this.token, version: '1.5.4' });
@@ -138,9 +138,10 @@ window.Net = (() => {
       ws.onmessage = (e) => {
         if (this.ws !== ws) return;
         let m; try { m = JSON.parse(e.data); } catch { return; }
+        this.heard = true;
         if (m.type === 'OPEN') { this.wait = 1000; this.up = true; this.held?.splice(0).forEach((s) => ws.send(s)); this.onstate?.('up'); }
         else if (m.type === 'ID-TAKEN') this.onstate?.('taken');
-        else if (m.src === this.id) this.heard = true;
+        else if (m.src === this.nobody) this.mute = 0;
         else if (m.src || m.type === 'EXPIRE') this.onmail?.(m);
       };
       ws.onclose = (e) => {
@@ -156,17 +157,19 @@ window.Net = (() => {
       this.beat = setInterval(() => ws.readyState === 1 && ws.send('{"type":"HEARTBEAT"}'), 5000);
     }
     // A phone that slept or changed network can hold a line that looks open but is dead, and nobody is told.
-    // A note to oneself has to come back, or the line is replaced.
+    // So a note goes to an id that nobody has. The service must reply that it expired, after 5 to 6 seconds, or the line is
+    // replaced. Never write to this phone's own id: the service hangs up on that, and nobody can join until the line is back.
+    // Two new lines in a row without a reply mean that this service does not send one, so its silence proves nothing.
     check() {
       const ws = this.ws;
       if (this.dead || !this.up || this.checking) return;
-      this.heard = false; this.checking = true;
-      this.post('CANDIDATE', this.id, { candidate: { candidate: '', sdpMid: '0', sdpMLineIndex: 0 }, type: 'data', connectionId: 'dc_check' });
+      this.heard = false; this.checking = true; this.nobody = `tablebox-n-${rand(16)}`; // a new one each time, so a late reply is not taken for this one
+      this.post('CANDIDATE', this.nobody, { candidate: { candidate: 'candidate:1 1 udp 1 0.0.0.0 9 typ host', sdpMid: '0', sdpMLineIndex: 0 }, type: 'data', connectionId: 'dc_check' });
       setTimeout(() => {
-        this.checking = false;
-        if (this.dead || this.heard || this.ws !== ws || !this.up) return;
-        this.up = false; this.onstate?.('down'); this.connect(); try { ws.close(); } catch {}
-      }, 4000);
+        this.checking = false; this.nobody = '';
+        if (this.dead || this.heard || this.ws !== ws || !this.up || this.mute > 1) return;
+        this.mute++; this.up = false; this.onstate?.('down'); this.connect(); try { ws.close(); } catch {}
+      }, 8000);
     }
     // A message written while the line is down goes out when it is back.
     post(type, dst, payload) { const s = JSON.stringify({ type, dst, payload }); this.up ? this.ws.send(s) : this.held = [...(this.held || []), s].slice(-8); }
@@ -179,7 +182,8 @@ window.Net = (() => {
     const box = new Mailbox(roomId(code), token);
     box.onstate = onstate;
     const pending = new Map();
-    box.checks = setInterval(() => box.check(), 10000);
+    // One check after the other, each about 9 seconds, so a dead line is found while a joining phone is still asking.
+    box.checks = setInterval(() => box.check(), 2000);
     box.onmail = async (m) => {
       const offer = m.type === 'OFFER' && sdpIn(m);
       if (!offer) return;
@@ -207,7 +211,7 @@ window.Net = (() => {
     return new Promise((res, rej) => {
       const box = new Mailbox(`tablebox-g-${rand(16)}`, rand(12)), log = Log.start('guest', 'code', code);
       const id = `dc_${rand(12)}`;
-      let link, offer, retry, sends = 0, asked = false, answered = false, done = false;
+      let link, offer, retry, sends = 0, misses = 0, asked = false, answered = false, done = false;
       const ask = () => { if (!box.up) return; sends++; clearTimeout(retry); retry = setTimeout(() => { if (!done && !answered && sends < 4) ask(); }, 6000); box.post('OFFER', roomId(code), parcel('offer', offer, id, about)); log.note('request sent'); };
       const stop = (result) => {
         if (done) return;
@@ -237,7 +241,8 @@ window.Net = (() => {
         offer = o.sdp; ask();
       };
       box.onmail = (m) => {
-        if (m.type === 'EXPIRE') { if (!answered) stop('no-room'); }
+        // The host's line may be coming back at this very moment, so one more request goes out before giving up.
+        if (m.type === 'EXPIRE') { if (answered || done) return; if (++misses > 1) stop('no-room'); else { log.note('host not found, asking again'); ask(); } }
         else if (m.type === 'ANSWER' && link && !answered && sdpIn(m)) {
           answered = true; log.note('host answered');
           link.pc.setRemoteDescription({ type: 'answer', sdp: sdpIn(m) }).catch((e) => { log.note(`bad answer: ${e.message}`); stop('failed'); });
